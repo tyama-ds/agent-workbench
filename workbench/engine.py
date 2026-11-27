@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import copy
 import hashlib
 import json
@@ -39,8 +40,8 @@ from .selenium_runner import execute_fetch, execute_page, execute_selenium
 from .browser_search import SearchCache, SearchChallenge
 from .resources import ResourceGate
 from .redaction import SecretRedactor, RedactionCapacityError, REDACTION_CAPACITY_MESSAGE
-from .webtools import BrowserCheck, WebTools
-from .pdfdocs import PdfLibrary, PdfToolMixin, PDF_READ_TOOL, PDF_SAVE_TOOL, PDF_SEARCH_TOOL, MAX_PDF_BYTES
+from .webtools import BrowserCheck, WebToolError, WebTools
+from .pdfdocs import PdfLibrary, PdfToolMixin, PDF_READ_TOOL, PDF_SAVE_TOOL, PDF_SEARCH_TOOL, MAX_PDF_BYTES, looks_like_pdf
 from .history import HistoryStore, HistoryError, ArchivedReadOnly, public_document, archived_view, redact_tree as redact_history_tree
 from .securestore import CredentialStore, CredentialStorageError, SEARCH_BINDING
 from .ordered_engine import OrderedCollaborationMixin, ORDERED_NAMES
@@ -400,8 +401,8 @@ class Agent:
         if self.turn_player:
             value['turn_player'] = True
         if self.approval:
-            value['approval'] = {key: self.approval[key] for key in ('id', 'tool', 'summary', 'requested_at', 'expires_at')
-                                 if key in self.approval}
+            value['approval'] = {key: self.approval[key] for key in ('id', 'tool', 'summary', 'requested_at', 'expires_at',
+                                                                    'link', 'upload_limit') if key in self.approval}
         if self.output_limit_failures or self.recovery_attempts:
             value['recovery'] = recovery_view(self)
         if hierarchy is not None and self.kind != 'independent_reviewer':
@@ -486,6 +487,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         # PDFs that web_fetch downloaded (the application's own folder, never a work folder) and opened documents.
         self.pdf_library = PdfLibrary(settings.directory / 'pdf-cache', MAX_PDF_BYTES)
         self._search_check_lock, self._search_check_passed_at = asyncio.Lock(), 0.0
+        self._human_fetch_lock = asyncio.Lock()   # one request to the human for a file at a time
         self.memo_proposals = {}  # id -> PM proposal waiting for the human
         self.credentials = CredentialStore(settings.directory, settings.value['providers'], lease=self.history._lease)
         settings.credential_store = self.credentials
@@ -1033,7 +1035,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                 '保存済み設定のパスを確認し、現在のPCに合わせて保存してから作業を開始してください。', field='settings')
         if len(self.runs) >= 20:
             raise AdmissionError('engine_unavailable', '実行履歴が1起動20作業の上限に達しました。必要な報告・保存記録を .txt 保存し、すべての作業完了後にサーバーを再起動してください。再起動後も保存済み履歴は閲覧専用で残ります。今回のみ入力した API キーは引き継ぎません。明示的に暗号化保存したキーは同じ Windows ユーザーで引き継ぎます')
-        if not isinstance(payload, dict) or set(payload) - {'task', 'pm_profile', 'pm_profiles', 'worker_profiles', 'max_workers', 'delegation_level', 'workers_per_pm', 'max_delegation_depth', 'ordered_reference', 'adaptive_team', 'approval_mode', 'browser_fetch', 'python', 'review', 'browser_operation', 'screen_view', 'persona'}:
+        if not isinstance(payload, dict) or set(payload) - {'task', 'pm_profile', 'pm_profiles', 'worker_profiles', 'max_workers', 'delegation_level', 'workers_per_pm', 'max_delegation_depth', 'ordered_reference', 'adaptive_team', 'approval_mode', 'browser_fetch', 'python', 'review', 'browser_operation', 'screen_view', 'persona', 'human_fetch'}:
             raise AdmissionError('invalid_payload', '実行設定が不正です')
         if type(payload.get('persona', True)) is not bool:
             raise AdmissionError('invalid_persona', 'persona は真偽値です。', field='persona')
@@ -1052,6 +1054,8 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
             raise AdmissionError('invalid_adaptive_team', 'adaptive_teamは真偽値です。', field='adaptive_team')
         if type(payload.get('browser_fetch', False)) is not bool:
             raise AdmissionError('invalid_browser_fetch', 'browser_fetch は真偽値です。', field='browser_fetch')
+        if type(payload.get('human_fetch', False)) is not bool:
+            raise AdmissionError('invalid_human_fetch', 'human_fetch は真偽値です。', field='human_fetch')
         if payload.get('approval_mode', 'ask') not in {'ask', 'always_allow'}:
             raise AdmissionError('invalid_approval_mode', '承認の扱いは ask または always_allow です。', field='approval_mode')
         if 'ordered_reference' in payload:
@@ -1109,6 +1113,8 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
             web_tools.use_browser(self._browser_page(config, harness))
         if self._browser_fetch_chosen(config, payload):
             web_tools.use_browser_fetch(self._browser_fetcher(config, harness))
+        if self._human_fetch_chosen(config, payload):
+            web_tools.use_human_fetch()
         return task, config, pms, workers, count, harness, web_tools
 
     def _slides_policy(self, run):
@@ -1155,6 +1161,11 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
     def _browser_fetch_chosen(config, payload):
         """This work may open a browser window once for a refused address: the human's choice at start, else the setting."""
         return bool(config['search']['enabled'] and payload.get('browser_fetch', config['search']['browser_fetch']))
+
+    @staticmethod
+    def _human_fetch_chosen(config, payload):
+        """Asking the human for a refused PDF: off unless the human ticked it for this piece of work. No setting turns it on."""
+        return bool(config['search']['enabled'] and payload.get('human_fetch') is True)
 
     def _browser_fetcher(self, config, harness):
         """Opens one address once in a visible window of the configured browser (a fresh profile, deleted afterwards)."""
@@ -1261,6 +1272,8 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                'approval_mode': payload.get('approval_mode', config['approvals']['mode']),
                # Whether this work may open a browser window once for a refused address (off unless chosen).
                'browser_fetch': self._browser_fetch_chosen(config, payload),
+               # Whether the human is asked to save a refused PDF in their own browser and hand it over (off unless chosen).
+               'human_fetch': self._human_fetch_chosen(config, payload),
                # Whether this work may run Python (the start screen's choice, else the setting).
                'python': bool(config['python']['enabled']),
                # Whether this work may operate pages in the browser (the start screen's choice, else the setting).
@@ -3590,6 +3603,10 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                 except BrowserCheck as check:
                     # The same for a page: the human is asked, and passes the check themselves or not at all.
                     result = await self._fetch_human_check(run, agent, check)
+                except WebToolError as failure:
+                    # A PDF that the site refuses to the application: where the human chose it for this work, they
+                    # are asked to save it in their own browser and hand it over. Otherwise the failure stands.
+                    result = await self._fetch_by_human(run, agent, name, args, failure)
                 finally:
                     self._search_use(run)
                     self._browser_tries_publish(run, agent)
@@ -4047,7 +4064,99 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                 raise ValueError(declined) from None
             return await web.browser_person(check.url, check.refused)
 
+    HUMAN_FETCH_SECONDS = 900  # how long the human has to open the address, save the file and hand it over
+
+    async def _fetch_by_human(self, run, agent, name, args, failure):
+        """Ask the human to save a refused PDF in their own browser and hand it over; take that file in.
+
+        The application opens nothing and looks into no folder: the human follows the link on the screen,
+        saves the file and chooses it there. One such request at a time. Not handed over: the failure
+        stands, and that address is not asked about again; nobody answering ends the asking for this run.
+        """
+        web = run['_web']
+        url = web.human_fetch_pending() if name == 'web_fetch' and run.get('human_fetch') else ''
+        if not url or run.get('_human_fetch_unanswered'):
+            raise failure
+        gave_up = ('人に、この PDF を自分のブラウザーで保存して渡すよう依頼しましたが、渡されませんでした。この URL について ask_user で'
+                   '重ねて依頼しないでください。別の公式な配布先を使うか、結果に「未取得」と明記してください')
+        async with self._human_fetch_lock:
+            try:
+                data = await self._await_approval(run, agent, 'human_fetch', {'url': url, 'limit': web.human_limit()},
+                                                  timeout=self.HUMAN_FETCH_SECONDS,
+                                                  extra={'link': url, 'upload_limit': web.human_limit()})
+            except ValueError as declined:
+                if '期限内に応答がありませんでした' in str(declined):
+                    run['_human_fetch_unanswered'] = True   # nobody is there: no further request in this run
+                web.human_declined(url, 'the human did not hand the file over')
+                self.log(agent, 'notice', '人が保存した PDF は渡されませんでした: ' + self.redact(url)[:200])
+                raise ValueError(f'{failure} {gave_up}') from None
+            try:
+                result = await web.human_saved(url, data or b'')
+            except WebToolError as unread:
+                web.human_declined(url, 'the file that was handed over could not be read')
+                raise ValueError(f'{failure} 人が渡したファイルは読めませんでした（{str(unread)[:300]}）。{gave_up}') from None
+        if url != args.get('url'):
+            result['instead_of'] = args.get('url')
+            result['instead_note'] = ('The address you asked for could not be read. The human saved the report at the address '
+                                      'above in their own browser and handed it over; this is that file.')
+        text = (f"人が自分のブラウザーで保存した PDF を受け取りました（{result.get('pages')} ページ）: {self.redact(url)[:200]}")
+        self.log(agent, 'notice', text)
+        self.event(run['id'], agent.id, 'browser_fetch', f'{agent.name}: {text}')
+        return result
+
+    def approval_file(self, ident, payload):
+        """One piece of the file the human hands over for a pending request of that kind.
+
+        The page sends the file in pieces (each request stays within the size every request is held to).
+        The last piece completes the file: it must be a PDF, and the waiting tool call then goes on with it.
+        """
+        if self._archive_for_agent(ident) is not None:
+            raise ArchivedReadOnly()
+        agent = self.agents.get(ident)
+        if agent is None:
+            raise ValueError('エージェントが見つかりません')
+        if (not isinstance(payload, dict) or set(payload) != {'approval_id', 'offset', 'total', 'data'}
+                or type(payload['offset']) is not int or type(payload['total']) is not int or not isinstance(payload['data'], str)):
+            raise ValueError('ファイルの受け渡しの指定が不正です')
+        pending = agent.approval
+        if (not pending or pending['id'] != payload['approval_id'] or pending['_future'].done()
+                or pending.get('tool') != 'human_fetch'):
+            raise ValueError('この依頼はすでに終わっています。画面を更新してください')
+        limit, total, offset = int(pending.get('upload_limit') or 0), payload['total'], payload['offset']
+        if not 0 < total <= limit:
+            raise ValueError(f'ファイルが大きすぎるか、空です（上限 {limit // (1024 * 1024)} MB）。')
+        try:
+            piece = base64.b64decode(payload['data'], validate=True)
+        except (ValueError, binascii.Error):
+            raise ValueError('ファイルの受け渡しの指定が不正です') from None
+        received = pending.get('_upload')
+        if offset == 0:
+            received = pending['_upload'] = bytearray()   # a file chosen again starts again
+            pending['_upload_total'] = total
+        if (received is None or offset != len(received) or total != pending.get('_upload_total')
+                or not piece or len(received) + len(piece) > total):
+            pending.pop('_upload', None)
+            raise ValueError('ファイルの受け渡しが途中で食い違いました。もう一度ファイルを選んで渡してください。')
+        received.extend(piece)
+        if len(received) < total:
+            return {'ok': True, 'received': len(received), 'complete': False}
+        data = bytes(pending.pop('_upload'))
+        if not looks_like_pdf(data):
+            raise ValueError('選んだファイルは PDF ではありません。保存した PDF を選んでください。')
+        pending['_file'] = data
+        pending['_future'].set_result((True, ''))
+        self.event(agent.run_id, agent.id, 'approval_resolved', f'人が保存した PDF を渡しました（{len(data) // 1024} KB）')
+        return {'ok': True, 'received': len(data), 'complete': True}
+
     def _approval_summary(self, run, name, args):
+        if name == 'human_fetch':
+            return ('このファイルは、サイトがアプリからの取得を拒否しました。自分のブラウザーでは開ける場合があります。\n'
+                    '1. 下の「自分のブラウザーで開く」を押して、PDF を開き、パソコンに保存してください。\n'
+                    '2. 「保存した PDF を選ぶ」でそのファイルを選び、「このファイルを渡す」を押してください。\n'
+                    '渡したファイルは、この作業の担当（モデル）が読みます。アプリは、ブラウザーを操作せず、フォルダーも探しません。\n'
+                    f"URL: {args.get('url', '')}\n"
+                    f"渡せるファイルの大きさ: {int(args.get('limit') or 0) // (1024 * 1024)} MB まで\n"
+                    '渡さない場合は「却下」を押してください（この URL は取得できなかったものとして作業を続けます）。')
         if name == 'screen_view':
             return ('担当が、パソコンの画面を見ようとしています（撮影 1 枚）。\n'
                     '「承認」を押すと、その時点のメイン画面を 1 枚撮り、この担当が使っているモデルへ送ります。'
@@ -4087,16 +4196,19 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         detail = {'write_text': '内容を置き換えます', 'patch_text': '一部を書き換えます'}.get(name, 'Office 文書を書き換えます')
         return f"既存ファイルを変更します（{name}）: {args.get('path', '')}\n{detail}"
 
-    async def _await_approval(self, run, agent, name, args, *, timeout=None):
+    async def _await_approval(self, run, agent, name, args, *, timeout=None, extra=None):
         """Pause this tool call until the human approves or rejects it.
 
         With ``timeout`` (seconds) an unanswered request counts as rejected, so a
-        run nobody is watching does not wait for ever.
+        run nobody is watching does not wait for ever. ``extra`` is shown with the
+        request (a link to open, the size a file may have). Returns the file the
+        human handed over with their approval, where the request is for one.
         """
         ident = 'ap-' + secrets.token_hex(12)
         future = asyncio.get_running_loop().create_future()
         agent.approval = {'id': ident, 'tool': name, 'summary': self.redact(self._approval_summary(run, name, args))[:6000],
-                          'requested_at': time.time(), '_future': future}
+                          'requested_at': time.time(), '_future': future, **(extra or {})}
+        asked = agent.approval
         if timeout:
             agent.approval['expires_at'] = agent.approval['requested_at'] + timeout
         previous, agent.status = agent.status, 'waiting'
@@ -4118,6 +4230,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         if not approved:
             raise ValueError('人がこの操作を承認しませんでした。実行していません。' + (f' 理由: {note}' if note else '')
                              + ' 別の方法を検討するか、ask_user で確認してください。')
+        return asked.get('_file')
         self.log(agent, 'notice', f'承認されました: {name}')
 
     def resolve_approval(self, ident, payload):
@@ -4134,6 +4247,8 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         pending = agent.approval
         if not pending or pending['id'] != payload.get('approval_id') or pending['_future'].done():
             raise ValueError('この承認依頼はすでに終わっています。画面を更新してください')
+        if pending.get('tool') == 'human_fetch' and payload['decision'] == 'approve':
+            raise ValueError('保存した PDF を選んで「このファイルを渡す」を押してください。渡さない場合は「却下」を押してください')
         pending['_future'].set_result((payload['decision'] == 'approve', note))
         self.event(agent.run_id, agent.id, 'approval_resolved',
                    f"人が {pending['tool']} を{'承認' if payload['decision'] == 'approve' else '却下'}しました")

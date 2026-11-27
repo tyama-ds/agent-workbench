@@ -887,6 +887,27 @@ the human turned it on (0.1.1.dev61; off by default).
   other. A page that a window read and that links to the file comes first
   (`_browser_from`).
 
+## A refused PDF handed over by the human (0.1.1.dev94)
+
+- `run['human_fetch']` is the start screen's tick (`_human_fetch_chosen`:
+  the payload's `human_fetch` and web search enabled; no setting).
+  `WebTools.use_human_fetch` then records every PDF address that the
+  ordinary request was refused (`_human_refused`).
+- `Engine._fetch_by_human` runs when `web_fetch` ends in a `WebToolError`:
+  `WebTools.human_fetch_pending` gives the address to ask about (refused,
+  not obtained, not asked about, fewer than `HUMAN_ASKS`), and
+  `_await_approval(..., 'human_fetch', extra={'link', 'upload_limit'})`
+  waits for the human (`HUMAN_FETCH_SECONDS`). The approval's public form
+  carries `link` and `upload_limit`.
+- The page sends the chosen file to `POST /api/agents/{id}/approval-file`
+  in pieces (`Engine.approval_file`: `approval_id`, `offset`, `total`,
+  `data` as base64). The last piece must complete a PDF; it resolves the
+  approval, and `_await_approval` returns the bytes. `resolve_approval`
+  refuses "approve" for this kind: there is nothing to approve without a
+  file.
+- `WebTools.human_saved` takes the file in through `_pdf_fetched` and keeps
+  the result (`_human_results`) for the address.
+
 ## The centre's tabs and the faces (0.1.1.dev90)
 
 - `ui.cockpitView` is `progress` (the default), `network`, `board` or

@@ -334,6 +334,11 @@ def create_app(directory: Path, auth: BrowserAuth, *, client=None):
     async def approval(request):
         return web.json_response(engine.resolve_approval(request.match_info['id'], await body(request)))
 
+    async def approval_file(request):
+        # One piece of a file the human hands over (a PDF they saved in their own browser). Each piece is an
+        # ordinary request of this application: same origin, same session, same size limit.
+        return web.json_response(engine.approval_file(request.match_info['id'], await body(request)))
+
     async def stop_agent(request):
         await body(request)
         return web.json_response(await engine.stop_agent(request.match_info['id']))
@@ -404,6 +409,7 @@ def create_app(directory: Path, auth: BrowserAuth, *, client=None):
     app.router.add_post('/api/agents/{id}/message', message)
     app.router.add_post('/api/agents/{id}/stop', stop_agent)
     app.router.add_post('/api/agents/{id}/approval', approval)
+    app.router.add_post('/api/agents/{id}/approval-file', approval_file)
     app.router.add_get('/api/memo', memo)
     app.router.add_post('/api/memo', memo)
     app.router.add_post('/api/memo/proposals/{id}', memo_proposal)

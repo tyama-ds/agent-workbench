@@ -786,6 +786,7 @@ function renderProfileChoices(preserveDraft=false,preferDefault=false) {
   if($('browserOperationChoice'))$('browserOperationChoice').hidden=!(ui.config?.selenium?.browser_executable&&ui.config?.selenium?.driver_executable);
   if(!ui.browserOperationTouched&&$('browserOperationAllow'))$('browserOperationAllow').checked=ui.config?.selenium?.enabled===true;
   if($('browserFetchChoice'))$('browserFetchChoice').hidden=ui.config?.search?.enabled!==true;
+  if($('humanFetchChoice'))$('humanFetchChoice').hidden=ui.config?.search?.enabled!==true;
   if(!ui.browserFetchTouched&&$('browserFetchAllow'))$('browserFetchAllow').checked=ui.config?.search?.browser_fetch===true;
   let previous=$('pmProfile').value,checked=new Set([...$('workerProfiles').querySelectorAll('input:checked')].map(input=>input.value));
   const profiles=availableProfiles();
@@ -853,6 +854,8 @@ function runPayload() {
   // The review before completion is on unless the human unticks it for this piece of work.
   if($('reviewAllow')&&$('reviewAllow').checked!==true)payload.review=false;
   if($('screenViewAllow')?.checked===true)payload.screen_view=true;
+  // Off unless ticked for this piece of work; no setting turns it on.
+  if(ui.config?.search?.enabled===true&&$('humanFetchAllow')?.checked===true)payload.human_fetch=true;
   // Agents speak like the faces the screen gives them unless the human unticks it for this piece of work.
   if($('personaAllow')&&$('personaAllow').checked!==true)payload.persona=false;
   if(ui.config?.python?.executable&&$('pythonAllow')){
@@ -2550,7 +2553,7 @@ async function stopSelectedAgent() {
 // Phase 7: tool-call approval, the team memo and its proposals, and history search.
 // Every model/state string below is untrusted and is placed with textContent only.
 const APPROVAL_MODE_LABELS={ask:'毎回確認',always_allow:'常に許可'};
-const APPROVAL_TOOL_LABELS={python_execute:'Python の実行',run_tests:'テストの実行',selenium_browse:'ブラウザ操作',search_human_check:'検索の「人による確認」（ブラウザーで操作が必要）',fetch_human_check:'ページ取得の「人による確認」',screen_view:'画面の閲覧（1 枚撮って、モデルに送る）'};
+const APPROVAL_TOOL_LABELS={python_execute:'Python の実行',run_tests:'テストの実行',selenium_browse:'ブラウザ操作',search_human_check:'検索の「人による確認」（ブラウザーで操作が必要）',fetch_human_check:'ページ取得の「人による確認」',human_fetch:'取得できない PDF を、自分のブラウザーで保存して渡す',screen_view:'画面の閲覧（1 枚撮って、モデルに送る）'};
 const TEST_CHECK_LABELS={passed:'成功',failed:'失敗あり',missing:'未実行'};
 function searchUseLabel(use){
   const count=key=>Number.isSafeInteger(use?.[key])&&use[key]>0?use[key]:0;
@@ -2604,6 +2607,38 @@ function renderApproval(agent) {
   setVisibleText($('approvalSummary'),approval?String(approval.summary??''):'');
   const run=agent&&ui.state.runs.find(item=>item.id===agent.run_id),blocked=!approval||Boolean(ui.approvalOperation)||['stopping','stopped'].includes(run?.status);
   $('approveAction').disabled=blocked;$('rejectAction').disabled=blocked;
+  // A request for a file: the human opens the link themselves, saves the PDF and hands it over. There is nothing to
+  // approve without a file, so that button is not offered.
+  const wantsFile=Boolean(approval)&&approval.tool==='human_fetch',link=wantsFile&&/^https?:\/\//i.test(String(approval.link||''))?String(approval.link):'';
+  $('approvalFile').hidden=!wantsFile;$('approveAction').hidden=wantsFile;
+  $('approvalLink').setAttribute('href',link||'about:blank');   // shown only with an address to open
+  $('approvalLink').hidden=!link;
+  if(!wantsFile||ui.approvalFileContext!==key){ui.approvalFileContext=wantsFile?key:'';$('approvalFileInput').value='';}
+  $('approvalFileInput').disabled=blocked||!wantsFile;
+  $('approvalFileSend').disabled=blocked||!wantsFile||!($('approvalFileInput').files&&$('approvalFileInput').files.length);
+}
+// The file goes to the application in pieces, each an ordinary request of this page (same size limit as any other).
+const APPROVAL_FILE_PIECE=512*1024;
+function base64Of(bytes) { let text='';for(let index=0;index<bytes.length;index+=32768)text+=String.fromCharCode.apply(null,bytes.subarray(index,index+32768));return btoa(text); }
+async function sendApprovalFile() {
+  const agent=getAgent(),approval=pendingApproval(agent),file=$('approvalFileInput').files&&$('approvalFileInput').files[0];
+  if(!approval||approval.tool!=='human_fetch'||!file||ui.approvalOperation)return;
+  const limit=Number.isSafeInteger(approval.upload_limit)?approval.upload_limit:0,name=agent.name||agent.id;
+  if(!file.size||(limit&&file.size>limit)){inlineStatus($('approvalStatus'),file.size?`ファイルが大きすぎます（上限 ${Math.floor(limit/1048576)} MB）。`:'空のファイルです。',true);return;}
+  notice('');const action={noticeGeneration:ui.noticeGeneration,key:ui.approvalContext};ui.approvalOperation=action;renderApproval(agent);
+  try{
+    for(let offset=0;offset<file.size;offset+=APPROVAL_FILE_PIECE){
+      if(ui.approvalContext===action.key)inlineStatus($('approvalStatus'),`渡しています… ${Math.floor(offset*100/file.size)}%`);
+      const piece=new Uint8Array(await file.slice(offset,offset+APPROVAL_FILE_PIECE).arrayBuffer());
+      await api(`/api/agents/${encodeURIComponent(agent.id)}/approval-file`,{method:'POST',body:{approval_id:approval.id,offset,total:file.size,data:base64Of(piece)}});
+    }
+    actionNotice(action,`${name} に、保存した PDF を渡しました。`);
+    if(ui.approvalContext===action.key)inlineStatus($('approvalStatus'),'');
+    await pollState(true);
+  }catch(error){
+    if(ui.approvalContext===action.key)inlineStatus($('approvalStatus'),`渡せませんでした: ${errorText(error)}`,true);
+    else actionNotice(action,`${name} へのファイルの受け渡し: ${errorText(error)}`,true);
+  }finally{if(ui.approvalOperation===action)ui.approvalOperation=null;renderApproval(getAgent());}
 }
 async function decideApproval(decision) {
   const agent=getAgent(),approval=pendingApproval(agent);
@@ -3265,6 +3300,7 @@ async function initialize() {
   $('settingsForm').addEventListener('change',event=>{if(event.target.dataset.memo==='true')return;if(event.target.type!=='password'&&event.target.dataset.credential!=='true'&&event.target.id!=='settingsImportFile')markSettingsDirty();});
   $('saveMemo').addEventListener('click',saveMemo);
   $('approveAction').addEventListener('click',()=>decideApproval('approve'));$('rejectAction').addEventListener('click',()=>decideApproval('reject'));
+  $('approvalFileInput').addEventListener('change',()=>renderApproval(getAgent()));$('approvalFileSend').addEventListener('click',()=>void sendApprovalFile());
   $('approvalQueue').addEventListener('click',openNextApproval);
   $('memoProposalNotice').addEventListener('click',openMemoProposals);$('closeMemoProposals').addEventListener('click',()=>$('memoProposalDialog').close());
   $('historySearchForm').addEventListener('submit',searchHistory);

@@ -139,6 +139,14 @@ _NEEDS_PASSWORD = ('This PDF needs a password to open. The application does not 
                    'password. Say so; a human can save an unprotected copy into a read folder.')
 
 
+# Only in a piece of work for which the human chose it.
+HUMAN_FETCH_POLICY = (
+    ' For this work the human agreed to fetch a refused PDF themselves: when a site refuses web_fetch for an address that '
+    'names a PDF (and the browser window, where allowed, fails as well), the application asks the human to open the address '
+    'in their own browser, save the file and hand it over, and returns that file as the result of web_fetch (fetched_with '
+    'says so). You do not ask for this and need no ask_user for it; if the human does not hand the file over, do not ask '
+    'again for that address. Confirm from the title and first pages that the file is the document you asked for.')
+
 # Only in a piece of work for which the human allowed it.
 BROWSER_TRY_POLICY = (
     ' For this work the human allowed one try in a visible browser window: when a site refuses web_fetch, the '
@@ -664,7 +672,8 @@ class PdfToolMixin:
         today = (' Today is ' + time.strftime('%Y-%m-%d', time.localtime(run.get('created_at') or time.time()))
                  + ' (the application\'s clock): an issue dated after today does not exist yet, and one before it may.')
         return ((PDF_POLICY + (PDF_WEB_POLICY + today if web else '') if relevant else '')
-                + (BROWSER_TRY_POLICY if run.get('browser_fetch') else ''))
+                + (BROWSER_TRY_POLICY if run.get('browser_fetch') else '')
+                + (HUMAN_FETCH_POLICY if run.get('human_fetch') else ''))
 
     def _pdf_mentioned(self, run, text):
         """A later message of the human names a PDF."""
