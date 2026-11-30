@@ -4104,17 +4104,50 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         stands, and that address is not asked about again; nobody answering ends the asking for this run.
         """
         web = run['_web']
+        chosen = name == 'web_fetch' and bool(run.get('human_fetch')) and isinstance(args, dict)
         # A refused page counts only where the work is about a PDF (the request says so, or one was touched).
         pages = bool(run.get('_pdf_touched') or PDF_WORD.search(run.get('task') or ''))
-        url = web.human_fetch_pending(pages) if name == 'web_fetch' and run.get('human_fetch') else ''
-        if not url or run.get('_human_fetch_unanswered'):
-            raise failure
-        page = web.human_fetch_is_page(url)
-        gave_up = (('人に、このページを自分のブラウザーで開いて報告書の PDF を保存して渡すよう依頼しましたが、渡されませんでした。'
-                    if page else '人に、この PDF を自分のブラウザーで保存して渡すよう依頼しましたが、渡されませんでした。')
-                   + 'この URL について ask_user で重ねて依頼しないでください（フォルダーに置くよう頼むこともしないでください）。'
-                     '別の公式な配布先を使うか、結果に「未取得」と明記してください')
+
+        def pending():
+            return web.human_fetch_pending(pages) if chosen and not run.get('_human_fetch_unanswered') else ''
+
+        def stands():
+            # Real-machine case: the coordinator had the report from the human; a worker met another refused page
+            # of the site and knew nothing of it. The failure names what the work already has.
+            received = web.human_received(args.get('url')) if chosen else []
+            if not received:
+                return failure
+            return ValueError(f'{failure} この作業では、人がすでに報告書の PDF を渡しています: '
+                              + '、'.join(f'pdf_id {ident}（{count} ページ、{self.redact(str(source))[:160]} から保存）'
+                                         for ident, count, source in received)
+                              + '。pdf_read にこの pdf_id を指定して読んでください。人には重ねて依頼しません（ask_user でも依頼しないでください）。')
+
+        def not_handed(page):
+            return (('人に、このページを自分のブラウザーで開いて報告書の PDF を保存して渡すよう依頼しましたが、渡されませんでした。'
+                     if page else '人に、この PDF を自分のブラウザーで保存して渡すよう依頼しましたが、渡されませんでした。')
+                    + 'この URL について ask_user で重ねて依頼しないでください（フォルダーに置くよう頼むこともしないでください）。'
+                      '別の公式な配布先を使うか、結果に「未取得」と明記してください')
+
+        # Real-machine case: the coordinator and a worker asked for the same refused page at the same time; the
+        # worker's request waited behind the coordinator's card and was then shown as a second card, and the human
+        # handed the same PDF over twice. What is being asked about is asked about once: the second agent waits
+        # for that answer and gets the same file (or the same refusal).
+        same = chosen and web.human_being_asked(args.get('url'))
+        if not same and not pending():
+            raise stands()
         async with self._human_fetch_lock:
+            given = web.human_given(args.get('url')) if chosen else None
+            if given is not None:
+                self.log(agent, 'notice', '人がこの作業で渡した PDF を使います（重ねて依頼していません）: ' + self.redact(args['url'])[:200])
+                return given
+            if same:
+                raise ValueError(f"{failure} {not_handed(web.human_fetch_is_page(args['url']))}")
+            url = pending()   # as things stand now: another agent's request may have been answered meanwhile
+            if not url:
+                raise stands()
+            page = web.human_fetch_is_page(url)
+            gave_up = not_handed(page)
+            web.human_asking(url)
             try:
                 data = await self._await_approval(run, agent, 'human_fetch',
                                                   {'url': url, 'limit': web.human_limit(), 'page': page},
@@ -4124,13 +4157,19 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                 if '期限内に応答がありませんでした' in str(declined):
                     run['_human_fetch_unanswered'] = True   # nobody is there: no further request in this run
                 web.human_declined(url, 'the human did not hand the file over')
+                web.human_asking()
                 self.log(agent, 'notice', '人が保存した PDF は渡されませんでした: ' + self.redact(url)[:200])
                 raise ValueError(f'{failure} {gave_up}') from None
+            except BaseException:
+                web.human_asking()
+                raise
             try:
                 result = await web.human_saved(url, data or b'')
             except WebToolError as unread:
                 web.human_declined(url, 'the file that was handed over could not be read')
                 raise ValueError(f'{failure} 人が渡したファイルは読めませんでした（{str(unread)[:300]}）。{gave_up}') from None
+            finally:
+                web.human_asking()
         if url != args.get('url'):
             result['instead_of'] = args.get('url')
             result['instead_note'] = ('The address you asked for could not be read. The human saved the report at the address '

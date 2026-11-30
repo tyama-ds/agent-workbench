@@ -902,6 +902,17 @@ the human turned it on (0.1.1.dev61; off by default).
   coordinator back once (code `table_values_review`, before the review
   gate); `_table_values_mark` then writes the notes through the harness
   (receipt `table_value_mark`) and `_table_values_footer` reports.
+- 0.1.1.dev99: `cited_rows` returns a fourth element (`quotes`, `units`;
+  figures of a quotation cell are not the row's). Where `compare` finds
+  no agreeing line, `support(values, detail, page_text)` gives `ok`
+  (basis `quote` or `unit`), `present`, `absent` or `unknown`; the rows
+  of `run['_table_value_results']` carry `basis` and `missing`. `absent`
+  rows are part of the send-back and of the result, never of `mark`.
+- 0.1.1.dev99: `WebTools.human_asking` / `human_being_asked` hold the
+  address of the open card; `Engine._fetch_by_human` decides what to ask
+  about inside `_human_fetch_lock`, returns `human_given` to a second
+  agent, and puts `human_received` (pdf_id, pages, address) into the
+  failure for another refused page.
 - `_unrequested_files` / `_unrequested_footer`: files of
   `run['_saved_paths']` that `run['_expected_outputs']` does not name and
   that lie in a folder of a saved deliverable (not `run['_pdf_saved']`).

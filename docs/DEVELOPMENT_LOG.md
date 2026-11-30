@@ -4,6 +4,52 @@ Historical PR handoff evidence, source/run/artifact links and exact snapshot pro
 are available in the [verification evidence index](evidence/README.md). The current PR
 overview keeps only the latest head’s checks; archived claims retain their original scope.
 
+## 0.1.1.dev99 — Table rows with Japanese headings are compared too; one hand-over card per address (2026-11-30)
+
+Real-machine check of dev98: both the IMF and the IEA work passed (the
+IMF table agreed with page 26 in all rows; the IEA work got its card for
+the report's page, a 564-page PDF, and three files).
+
+- The IEA table read "油需要｜mb/d｜CPS 2050｜114｜p.41｜「114 million
+  barrels per day…」". All fifteen rows were "not compared": the row's
+  heading is Japanese, the report English, and only a line that begins
+  with the heading was looked for.
+  - Where no line of the heading bears a row out, the row is now looked
+    at without its heading (`tablecheck.support`). With a quotation in
+    the row (in quotation marks, or under a header "引用"/"原文"): the
+    quotation must stand on the page (parts between omission marks, in
+    order) and each figure must be in it or on the page. Without one:
+    each figure must stand on the page with a unit of the row beside it
+    ("5 600 bcm"; thousands set apart by a space or a comma are one
+    number, in the PDF and in a cell).
+  - Figures of a quotation cell are no longer taken for figures of the
+    row.
+  - A figure that is neither on the page nor in a quotation that stands
+    on it is a finding of its own kind: it sends the coordinator back
+    once (with the mismatches) and is listed in the result
+    ("p.N に … が見つかりません"). Nothing is written into the file for
+    it: the application has no value of the PDF to put there, and the
+    figure may be a calculation or a conversion.
+  - Figures that are on the page, with nothing that ties them to the row,
+    are counted as such ("数値がそのページにあることだけ確認"), not as
+    agreeing. The result says how many of the agreeing rows were compared
+    by quotation or unit rather than by the heading's line.
+- The coordinator and a worker each showed a card for the same report
+  page, and the human handed the same PDF over twice: the worker's call
+  had failed while the coordinator's card was open, waited behind it, and
+  then asked with the address it had picked before waiting.
+  - The address that is being asked about is remembered while the card is
+    open. Another agent that needs the same address waits for that answer
+    and gets the same file (or the same refusal); it shows no card.
+  - What to ask about is decided again once the earlier request has
+    ended. A request for another refused page that waited meanwhile is
+    not made when the work has its PDF by then; the failure names the
+    pdf_id the human handed over (so does a later one), and says not to
+    ask in words either.
+  - An address with a closing "/" is the same address for this.
+- Not verified here: the real IEA page texts (how the PDF's text breaks
+  figures and units), and two real agents meeting the same refused page.
+
 ## 0.1.1.dev98 — Table figures are looked up on the page they name; a refused report page is handed over too (2026-11-30)
 
 Real-machine check of dev97 (IMF World Economic Outlook with the human's

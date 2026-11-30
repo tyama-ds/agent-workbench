@@ -856,21 +856,34 @@ class VerificationMixin:
                 continue
             tables_by_file[PureWindowsPath(str(path)).name] = tables
             for table in tables:
-                for label, values, page in tablecheck.cited_rows(table):
+                for label, values, page, detail in tablecheck.cited_rows(table):
                     if len(results) >= tablecheck.MAX_ROWS or not files:
                         break
-                    status, heading, found = 'unknown', '', []
+                    status, heading, found, texts = 'unknown', '', [], []
                     for kind, pdf in files:
                         text = await page_text(kind, pdf, page)
                         if not text:
                             continue
+                        texts.append(text)
                         verdict = tablecheck.compare(label, values, text)
                         if verdict[0] == 'ok' or status == 'unknown':
                             status, heading, found = verdict
                         if status == 'ok':
                             break
+                    basis, missing = 'line' if status == 'ok' else '', []
+                    if status != 'ok' and texts:
+                        # No line of that heading bears the row out (a Japanese heading against an English report):
+                        # the row is looked at by its quotation, or by its figures and units. The best of the PDFs counts.
+                        order = {'ok': 0, 'present': 1, 'absent': 2, 'unknown': 3}
+                        backed = min((tablecheck.support(values, detail, text) for text in texts), key=lambda item: order[item[0]])
+                        if status == 'unknown' and backed[0] != 'unknown':
+                            status, basis, missing = backed[0], backed[1], backed[2]
+                        elif status == 'mismatch' and backed[0] == 'ok' and backed[3]:
+                            # Another table's line has the heading; the row's own quotation stands on the page with its figures.
+                            status, basis = 'ok', 'quote'
                     results.append({'path': path, 'label': label, 'page': page, 'stated': tablecheck.show(values),
-                                    'status': status, 'heading': heading, 'pdf': tablecheck.show(found), '_pdf': found})
+                                    'status': status, 'heading': heading, 'pdf': tablecheck.show(found), '_pdf': found,
+                                    'basis': basis, 'missing': tablecheck.show(missing)})
         run['_table_value_results'] = results
         # The same heading with other figures in two of the files (the document and the slides).
         run['_table_differences'] = [
@@ -883,6 +896,11 @@ class VerificationMixin:
                 f" → PDF の p.{row['page']} では {row['heading']} {row['pdf']}" for row in rows[:limit]]
 
     @staticmethod
+    def _table_absent_lines(rows, limit):
+        return [f"- {PureWindowsPath(row['path']).name} の表「{row['label']}」: {row['stated']}（p.{row['page']}）"
+                f" → p.{row['page']} に {row['missing']} が見つかりません" for row in rows[:limit]]
+
+    @staticmethod
     def _table_difference_lines(rows, limit):
         return ['- 「' + row['label'] + '」: ' + ' ／ '.join(f'{name} は {values}' for name, values in row['files'])
                 for row in rows[:limit]]
@@ -892,15 +910,21 @@ class VerificationMixin:
         if agent.parent_id is not None or run.get('_table_values_gated') or self._others_active(run, agent):
             return None
         wrong = [row for row in run.get('_table_value_results') or [] if row['status'] == 'mismatch']
+        absent = [row for row in run.get('_table_value_results') or [] if row['status'] == 'absent']
         differ = run.get('_table_differences') or []
-        if not wrong and not differ:
+        if not wrong and not absent and not differ:
             return None
         run['_table_values_gated'] = True
-        self.event(run['id'], agent.id, 'review', f'表の数値の照合: PDF と一致しない行 {len(wrong)} 件、ファイル間で食い違う項目 '
-                   f'{len(differ)} 件があるため、PM に差し戻しました（1 回）')
+        self.event(run['id'], agent.id, 'review', f'表の数値の照合: PDF と一致しない行 {len(wrong)} 件、'
+                   + (f'そのページに数値が見つからない行 {len(absent)} 件、' if absent else '')
+                   + f'ファイル間で食い違う項目 {len(differ)} 件があるため、PM に差し戻しました（1 回）')
         return ('[application notice] The application looked up the figures in the tables of your files.'
                 + (' These rows name a page, and on that page of the PDF the line with the same heading has other figures:\n'
                    + '\n'.join(self.redact(line) for line in self._table_value_lines(wrong, 20)) if wrong else '')
+                + ('\nThese rows name a page, and a figure of the row is neither on that page of the PDF nor in a quotation of '
+                   'the row that stands on it (the page number or the figure is wrong, or the figure is your own '
+                   'calculation or conversion; then say so in the cell):\n'
+                   + '\n'.join(self.redact(line) for line in self._table_absent_lines(absent, 20)) if absent else '')
                 + ('\nThese headings have different figures in two of your files (if the two tables show different measures, say so in your result):\n'
                    + '\n'.join(self.redact(line) for line in self._table_difference_lines(differ, 12)) if differ else '')
                 + '\nDo not finish yet. Open each page with pdf_read and correct the cells to what the PDF\'s line says (mind '
@@ -940,10 +964,21 @@ class VerificationMixin:
         text = ''
         if rows:
             wrong = [row for row in rows if row['status'] == 'mismatch']
+            absent = [row for row in rows if row['status'] == 'absent']
             unknown = sum(row['status'] == 'unknown' for row in rows)
+            present = sum(row['status'] == 'present' for row in rows)
+            other = sum(row['status'] == 'ok' and row.get('basis') in {'quote', 'unit'} for row in rows)
             text = (f'\n\n【アプリの確認】表のうちページ番号のある行 {len(rows)} 件を、この作業で読んだ PDF のそのページと照合しました: '
-                    f'一致 {sum(row["status"] == "ok" for row in rows)} 件、不一致 {len(wrong)} 件'
-                    + (f'、照合できず {unknown} 件（見出しがそのページに見つからない行）' if unknown else '') + '。')
+                    f'一致 {sum(row["status"] == "ok" for row in rows)} 件'
+                    + (f'（うち {other} 件は、行の見出しではなく、行の引用、または数値と単位で照合）' if other else '')
+                    + f'、不一致 {len(wrong)} 件'
+                    + (f'、そのページに数値が見つからない行 {len(absent)} 件' if absent else '')
+                    + (f'、数値がそのページにあることだけ確認 {present} 件（行の見出し・引用・単位では照合できない行）' if present else '')
+                    + (f'、照合できず {unknown} 件' if unknown else '') + '。')
+            if absent:
+                text += ('\n次の行の数値は、そのページにも、行の引用にも見つかりません（ページ番号か数値の誤り、または計算・換算した値です。'
+                         'ファイルには印を付けていません）:\n'
+                         + '\n'.join(self.redact(line) for line in self._table_absent_lines(absent, 10)))
             if wrong:
                 marked = run.get('_table_values_marked') or []
                 text += ('\n次の行の数値は、PDF のそのページと一致しません。'

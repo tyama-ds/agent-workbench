@@ -393,8 +393,8 @@ _SESSION_NAMES = {"jsessionid", "phpsessid", "sessionid", "session_id", "sid", "
 
 
 def _handed_key(url: str) -> str:
-    """One name for an address under which a file handed over by the human is kept: letter case and fragment aside."""
-    return urllib.parse.urldefrag(citable_url(url))[0].casefold() if url else ""
+    """One name for an address under which a file handed over by the human is kept: letter case, fragment and a closing "/" aside."""
+    return urllib.parse.urldefrag(citable_url(url))[0].casefold().rstrip("/") if url else ""
 
 
 def citable_url(url: str) -> str:
@@ -688,6 +688,7 @@ class WebTools:
         # Pages (not PDFs) the site refused: the human may be asked to open one and hand over the report's PDF
         # from it, where the work needs a PDF and has none. address -> what the site said.
         self._human_refused_pages = {}
+        self._human_asking = ""   # the address (its key) the human is being asked about right now
         # PDFs this run downloaded (pdf_id -> its record); the library that keeps them is the application's.
         self._pdf_library, self._pdf_bytes, self.pdf_ids = None, 0, {}
         if type(self.timeout) not in {int, float} or not 1 <= self.timeout <= 60:
@@ -862,9 +863,7 @@ class WebTools:
                 # The human handed this file over earlier in this work: it is given again. Nothing is asked of the
                 # site, no window opens, and nobody is asked. Real-machine case: after the hand-over, the same
                 # address went to a browser window once more, and the window's tab crashed.
-                again = copy.deepcopy(self._human_results[_handed_key(args["url"])])
-                again["fetched_note"] += " (Handed over earlier in this work; the human was not asked again.)"
-                return again
+                return self.human_given(args["url"])
             if args.get("headers_only"):
                 # What the server states about the file, without its content: to choose among several copies.
                 try:
@@ -1299,14 +1298,36 @@ class WebTools:
         """
         if not self._human_fetch or self._pdf_library is None or len(self._human_asked) >= self.HUMAN_ASKS:
             return ""
-        found = next((url for url in reversed(list(self._human_refused))
-                      if _handed_key(url) not in self._human_asked and url not in self._browser_results), "")
+        open_ = lambda url: (_handed_key(url) not in self._human_asked and _handed_key(url) != self._human_asking  # noqa: E731
+                             and url not in self._browser_results)
+        found = next((url for url in reversed(list(self._human_refused)) if open_(url)), "")
         if found or not pages or self.pdf_ids:
             return found
         if sum(_handed_key(url) in self._human_asked for url in self._human_refused_pages) >= self.HUMAN_PAGE_ASKS:
             return ""
-        return next((url for url in reversed(list(self._human_refused_pages))
-                     if _handed_key(url) not in self._human_asked and url not in self._browser_results), "")
+        return next((url for url in reversed(list(self._human_refused_pages)) if open_(url)), "")
+
+    def human_asking(self, url: str = "") -> None:
+        """The human is being asked about this address now (or, without one, no longer): no second request for it."""
+        self._human_asking = _handed_key(url)
+
+    def human_being_asked(self, url) -> bool:
+        return bool(self._human_asking) and isinstance(url, str) and _handed_key(url) == self._human_asking
+
+    def human_given(self, url):
+        """What the human handed over for this address earlier in this work, to be given again; or None."""
+        kept = self._human_results.get(_handed_key(url)) if isinstance(url, str) else None
+        if kept is None:
+            return None
+        again = copy.deepcopy(kept)
+        again["fetched_note"] += " (Handed over earlier in this work; the human was not asked again.)"
+        return again
+
+    def human_received(self, url) -> list:
+        """For a refused page: the PDFs the human already handed over in this work, as (pdf_id, pages, address)."""
+        if not isinstance(url, str) or url not in self._human_refused_pages:
+            return []
+        return [(result["pdf_id"], result.get("pages"), result.get("url")) for result in self._human_results.values()][:3]
 
     def human_fetch_is_page(self, url: str) -> bool:
         """The address the human is asked about is a page from which they save the report, not the file itself."""
