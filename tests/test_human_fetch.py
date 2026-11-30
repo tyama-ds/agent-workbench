@@ -355,3 +355,42 @@ async def test_the_report_of_the_work_says_that_the_human_handed_the_file_over(t
             assert '人が自分のブラウザーで保存して渡したファイル' in listed and 'フォルダーに保存した PDF: ' in listed and saved
     finally:
         await engine.close()
+
+
+async def test_what_the_window_did_is_recorded_before_the_human_is_asked(tmp_path, monkeypatch):
+    """Real-machine case: "browser try: refused" was recorded in the second the human's file arrived, minutes after
+    the window had been turned away, and read as a try made after the hand-over."""
+    import workbench.engine as engine_module
+    windows = []
+
+    async def execute_fetch(*args, **kwargs):
+        windows.append(args[3])
+        return {'kind': 'page', 'url': args[3], 'status': 403, 'content_type': 'text/html', 'title': 'Access Denied',
+                'html': '<html>Access Denied</html>', 'truncated': False, 'file': '', 'bytes': 0, 'check': False,
+                'data': None, 'linked': {}, 'linked_data': None, 'route': 'address', 'records': ''}
+
+    monkeypatch.setattr(engine_module, 'execute_fetch', execute_fetch)
+    seen = []
+    pin(monkeypatch)
+    engine, work = configured(tmp_path, None)
+    engine.settings.value['search'].update(enabled=True, browser_fetch=True)
+    engine.kick = lambda agent: None
+    try:
+        async with http_server(refusing(seen)) as port:
+            url = f'http://www.imf.example:{port}/files/text.pdf'
+            run, pm = await start(engine, max_workers=0, human_fetch=True)
+            call = asyncio.create_task(engine.execute_tool(run, pm, 'web_fetch', {'url': url}))
+            asked = await waiting(pm)
+            tries = [row['text'] for row in engine.events if row['kind'] == 'browser_fetch']
+            assert asked['tool'] == 'human_fetch' and windows == [url]
+            assert len(tries) == 1 and 'ブラウザで試行 → 拒否（refused (HTTP 403)' in tries[0]      # already there while the human is asked
+            for piece in pieces(REPORT, 4096):
+                engine.approval_file(pm.id, {'approval_id': asked['id'], **piece})
+            assert (await call)['fetched_with'] == "the human's own browser"
+            tries = [row['text'] for row in engine.events if row['kind'] == 'browser_fetch']
+            assert len(tries) == 2 and '人が自分のブラウザーで保存した PDF を受け取りました' in tries[1]   # nothing more of the window
+            # After the hand-over no window opens for that address.
+            await engine.execute_tool(run, pm, 'web_fetch', {'url': url})
+            assert windows == [url] and len([row for row in engine.events if row['kind'] == 'browser_fetch']) == 2
+    finally:
+        await engine.close()

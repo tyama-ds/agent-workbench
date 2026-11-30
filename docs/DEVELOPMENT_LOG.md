@@ -4,6 +4,41 @@ Historical PR handoff evidence, source/run/artifact links and exact snapshot pro
 are available in the [verification evidence index](evidence/README.md). The current PR
 overview keeps only the latest head’s checks; archived claims retain their original scope.
 
+## 0.1.1.dev96 — The window's try is recorded when it happens; the review send-back is said and plain (2026-11-30)
+
+Real-machine check of dev95 (IMF, the human's hand-over chosen): the
+report's origin is shown correctly, the figures and all quotations agree.
+Two things were left.
+
+- "Browser try: refused (HTTP 403), by the link on the page that leads to
+  it" stood in the event list in the second the human's file arrived. It
+  was not a try after the hand-over: where a window is allowed, it is
+  tried before the human is asked, and what it did was recorded only when
+  the whole call had ended, after the human had answered. It is now
+  recorded before the human is asked (for a hand-over and for a site's
+  check alike). After the hand-over no window opens for that address, as
+  since dev95.
+- The reviewer's verdict was "fix", the work ended as "review findings not
+  addressed", and the coordinator had corrected nothing. From the code,
+  the coordinator is always sent back once before a work can end in that
+  state; nothing in the event list showed it, and the wording let the
+  coordinator answer in its result instead of in the file.
+  - The send-back is an event: "PM に指摘を差し戻しました（1 回）".
+  - Its text says not to finish yet, to correct each finding in the file
+    it names and to save that file again (naming the tools), and that
+    stating the correction only in the result does not correct the file.
+    The notice while the reviewer reads no longer offers "or say why it
+    stands" as an equal choice; a mistaken finding may still be answered
+    in the result.
+  - One way past the gate is closed: a coordinator that ended with a plain
+    answer at the limit of model calls was never asked, the reviewer's
+    report was never looked at, and the run was "done" with no word of
+    the review. When everyone has ended, such a report is looked at
+    (`_review_settle`): the verdict is published and said in the event
+    list, and a "fix" with nothing saved since ends as incomplete.
+- Not verified here: whether a real model now corrects the file when it is
+  sent back.
+
 ## 0.1.1.dev95 — A file the human handed over stays out of the window, and is reported as such (2026-11-30)
 
 Real-machine check of dev94 (IMF World Economic Outlook, with the human's

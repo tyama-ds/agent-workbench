@@ -3602,10 +3602,14 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                     result = await self._search_human_check(run, agent, args, challenge)
                 except BrowserCheck as check:
                     # The same for a page: the human is asked, and passes the check themselves or not at all.
+                    self._browser_tries_publish(run, agent)   # what the window did is recorded before the human is asked
                     result = await self._fetch_human_check(run, agent, check)
                 except WebToolError as failure:
                     # A PDF that the site refuses to the application: where the human chose it for this work, they
                     # are asked to save it in their own browser and hand it over. Otherwise the failure stands.
+                    # Real-machine case: the window's refusal was recorded only when the human had handed the file
+                    # over, minutes later, and read as a try made after the hand-over. It is recorded when it happened.
+                    self._browser_tries_publish(run, agent)
                     result = await self._fetch_by_human(run, agent, name, args, failure)
                 finally:
                     self._search_use(run)
