@@ -4,6 +4,54 @@ Historical PR handoff evidence, source/run/artifact links and exact snapshot pro
 are available in the [verification evidence index](evidence/README.md). The current PR
 overview keeps only the latest head’s checks; archived claims retain their original scope.
 
+## 0.1.1.dev97 — Skills named in the request are in every agent's instructions; the report in the page's language (2026-11-30)
+
+Real-machine check of dev96 with three of the user's own skills (SKILL.md)
+registered in a read-only folder and named at the end of the request
+("スキル $official-pdf-report、$report-docx、$modern-slides の手順に従って
+ください").
+
+- The skill for the slides was never read by the coordinator that wrote
+  them (English bullet lists, nine slides), and in another run the worker
+  that had the slides to make read nothing and made nothing. The catalog
+  only listed the skills, and "$name" was a hint to call `read_skill`.
+  - A skill that the request names as "$name" is now part of the
+    instructions of every agent of that work from the start: its SKILL.md
+    text, as the run read it, under a heading that says the human asked
+    for these procedures, that they apply to whoever does the part they
+    are about, and that they are procedures and not permissions (they
+    cannot override the request, system instructions, permissions or
+    budgets; nothing is run or loaded from them).
+  - Only a name that exactly one skill has is taken ("$twice" with two
+    skills of that name, "$missing", "$100" are not). At most six skills
+    and 96 KiB of text; what does not fit is named with the instruction to
+    read it with `read_skill`.
+  - The event list says once which named skills were put in. The catalog,
+    `read_skill` and the instructions of a work that names no skill are
+    as they were.
+- The page of the IMF issue listed the report in several languages; the
+  first in the page, ".../october/thai/text.pdf" (a five-page summary),
+  was followed and saved as "the report", so the human was never asked for
+  the real one.
+  - Among the links that qualify as the page's report, one in the page's
+    own language comes first (English unless the page's address names
+    another language); a part of the address that names another language
+    marks a translation.
+  - A file saved as "the report of the page" with fewer than ten pages is
+    said to be in doubt (a summary or a translation), in the result and in
+    the record of the try, and the report's own address is named where it
+    is known and is another one.
+  - Where the window did not get the linked file and the human agreed to
+    hand files over, the page's result says to fetch that address next,
+    and that the human will be asked.
+- The publisher's address of the IEA report now answers 404. The work
+  ended, rightly, as incomplete; nothing said in one place why the files
+  were not made. PDFs that the work asked for and did not get are now
+  named in the send-back for the missing files (with the request to say so
+  in one sentence) and beside the missing files in the result.
+- Not verified here: that a real model follows the named skills now that
+  it has them, and the choice of link on the real page.
+
 ## 0.1.1.dev96 — The window's try is recorded when it happens; the review send-back is said and plain (2026-11-30)
 
 Real-machine check of dev95 (IMF, the human's hand-over chosen): the

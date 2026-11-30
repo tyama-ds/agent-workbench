@@ -1267,6 +1267,8 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                'agent_ids': [], '_config': config, '_configured_profiles': configured_profiles, '_harness': harness,
                '_executor': ToolExecutor(harness), '_web': web_tools,
                '_skill_catalog': skill_catalog, 'skills': self._redact_tree(skill_catalog.public()),
+               # The skills the request names ("$name"): every agent of this work has their text from the start.
+               '_named_skills': skill_catalog.named(task),
                # Phase 7: the human's approval choice for this run (settings
                # default, or always_allow chosen at start) and the memo snapshot.
                'approval_mode': payload.get('approval_mode', config['approvals']['mode']),
@@ -1305,6 +1307,14 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         # every PM still has its own identity, history and conversation header.
         leads = [self._new_agent(run, pm, 'pm', assignment=task) for pm in pms]
         run['pm_agent_ids'] = [lead.id for lead in leads]
+        named, later = run['_named_skills']
+        if named or later:
+            # Said where the human follows the work: which named skills every agent has from the start.
+            catalog = run['_skill_catalog']
+            names = ['$' + catalog.read(skill_id)['name'] for skill_id in named]
+            self.event(run_id, leads[0].id, 'skill', '依頼文で指定されたスキルを、全担当の指示に最初から入れました: '
+                       + self.redact('、'.join(names) or 'なし')
+                       + (f"（長いため read_skill で読むもの: {self.redact('、'.join('$' + name for name in later))}）" if later else ''))
         for lead in leads:
             self.enqueue(lead, task, human=True)
         public_run = self._redact_tree({k: v for k, v in run.items() if not k.startswith('_')} | self._run_diagnostics(run))
@@ -2257,6 +2267,8 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                 '順番のある仕事の作業者は submit_work_step で本人の語と意味を提出し、最終手の提出を正式報告とする')
         catalog = run.get('_skill_catalog')
         skill_policy = self.redact(catalog.prompt()) if catalog is not None else ''
+        if catalog is not None and any(run.get('_named_skills') or ()) and not self._ordered_for(run, agent):
+            skill_policy += self.redact(catalog.named_prompt(*run['_named_skills']))
         if run.get('adaptive_team'):
             delegation_policy = ''
             if self._formation_reviewer(run, agent):
@@ -3610,11 +3622,17 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                     # Real-machine case: the window's refusal was recorded only when the human had handed the file
                     # over, minutes later, and read as a try made after the hand-over. It is recorded when it happened.
                     self._browser_tries_publish(run, agent)
-                    result = await self._fetch_by_human(run, agent, name, args, failure)
+                    try:
+                        result = await self._fetch_by_human(run, agent, name, args, failure)
+                    except (WebToolError, ValueError):
+                        self._pdf_not_obtained(run, name, args, failure)   # for the report of the work
+                        raise
                 finally:
                     self._search_use(run)
                     self._browser_tries_publish(run, agent)
                 result = self._urls_seen(run, result, args)
+                if isinstance(result, dict) and result.get('pdf_id') and isinstance(args, dict):
+                    (run.get('_pdf_failed') or {}).pop(args.get('url'), None)   # obtained after all
                 self._pages_note(run, name, args, result)
                 if isinstance(result, dict) and (result.get('pdf_id') or result.get('pdf_links')):
                     run['_pdf_touched'] = True  # from the next turn the guidance on PDFs is part of the instructions

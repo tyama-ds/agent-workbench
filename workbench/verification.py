@@ -1376,7 +1376,31 @@ class VerificationMixin:
                     + ' and the file name as path. If no PDF was downloaded, say so in your result. ') if pdfs else '')
                 + 'Create and save them now, using the results you already have; where a value could '
                 'not be confirmed, write 未確認 in its place rather than leaving the file out. Finish only after the files '
-                'are saved. If a file truly cannot be produced, say so plainly in your result instead of reporting completion.')
+                'are saved. If a file truly cannot be produced, say so plainly in your result instead of reporting completion.'
+                + self._pdf_failed_notice(run))
+
+    # A PDF the work asked for and did not get. Real-machine case: the publisher's address answered 404; the
+    # document and the slides were, rightly, not made from nothing, and the result did not say in one place
+    # that this was why.
+    def _pdf_not_obtained(self, run, name, args, failure):
+        url = args.get('url') if isinstance(args, dict) else None
+        if name != 'web_fetch' or not isinstance(url, str) or not url.split('?', 1)[0].lower().endswith('.pdf'):
+            return
+        status = re.search(r'HTTP \d{3}(?: \([^)]{1,40}\))?', str(failure))
+        failed = run.setdefault('_pdf_failed', {})
+        if url in failed or len(failed) < 8:
+            failed[url] = status.group(0) if status else '取得できませんでした'
+
+    def _pdf_failed_rows(self, run):
+        return [f'{self.redact(url)[:200]}（{reason}）' for url, reason in list((run.get('_pdf_failed') or {}).items())[:4]]
+
+    def _pdf_failed_notice(self, run):
+        rows = self._pdf_failed_rows(run)
+        if not rows:
+            return ''
+        return (' This work asked for these PDFs and did not get them: ' + '; '.join(rows) + '. If the files were not made '
+                'because their source could not be obtained, say that in one sentence in your result: which source could not '
+                'be obtained, and which files were therefore not made.')
 
     def _outputs_footer(self, run):
         if not run.get('_expected_outputs'):
@@ -1386,9 +1410,12 @@ class VerificationMixin:
         if not missing:
             return ''
         reason = '' if run['_harness'].write_roots else '（書き込みを許可するフォルダーが設定されていないため、保存できません）'
+        failed = self._pdf_failed_rows(run)
         return ('\n\n【アプリの確認】依頼文に名前のある次のファイルは、この作業で保存された記録がなく、フォルダーにもありません'
                 + reason + ': ' + '、'.join(self.redact(name) for name in missing)
-                + '。依頼された成果物は作られていません。上の報告に「完了」とあっても、ファイルはありません。')
+                + '。依頼された成果物は作られていません。上の報告に「完了」とあっても、ファイルはありません。'
+                + ('\nこの作業で取得できなかった PDF: ' + '、'.join(failed)
+                   + '。PDF の内容をもとに作るよう依頼された成果物は、この PDF が無いと作れません。' if failed else ''))
 
     def _completion_notice(self, run, agent):
         """(code, text) sending the root PM back before it finishes, or None."""

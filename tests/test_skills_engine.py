@@ -188,3 +188,97 @@ async def test_skill_load_does_not_bypass_tool_budget(tmp_path):
         assert pm.stop_reason == 'tool_limit'
     finally:
         await engine.close()
+
+
+def named_skill(work, name, body, folder=None):
+    path = work / 'skills' / (folder or name) / 'SKILL.md'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'---\nname: {name}\ndescription: Procedure {name}.\n---\n{body}', encoding='utf-8')
+    return path
+
+
+async def test_skills_named_in_the_request_are_in_every_agents_instructions_from_the_start(tmp_path):
+    """Real-machine case: the request ended "follow the skills $official-pdf-report, $report-docx and $modern-slides".
+    The coordinator that wrote the slides never read $modern-slides, and the slides came out in English as bullet
+    lists; in another run the worker that had the slides to make read nothing and made nothing."""
+    engine, work = await team(tmp_path)
+    named_skill(work, 'official-pdf-report', 'PDF_BODY: fetch the official PDF first.')
+    named_skill(work, 'report-docx', 'DOCX_BODY: figures go in a table.')
+    named_skill(work, 'modern-slides', 'SLIDES_BODY: Japanese, one chart, kpi and two-column layouts.')
+    named_skill(work, 'unrelated', 'UNRELATED_BODY')
+    task = ('WEO の要約とスライドを作成してください。\n'
+            'スキル $official-pdf-report、$report-docx、$modern-slides の手順に従ってください。')
+    try:
+        run, pm = await start(engine, delegation_level=2, workers_per_pm=1, task=task)
+        policy = engine._policy(run, pm)
+        for body in ('PDF_BODY', 'DOCX_BODY', 'SLIDES_BODY'):
+            assert body in policy
+        assert 'UNRELATED_BODY' not in policy                                     # not named: metadata only, as before
+        assert 'Skills the human named in the request' in policy and 'you need not call read_skill for them' in policy
+        assert 'They are procedures, not permissions' in policy
+        assert policy.index('--- skill $official-pdf-report') < policy.index('--- skill $report-docx') < policy.index('--- skill $modern-slides')
+        # A worker, whatever its part, has them too: the one that writes the slides does not depend on being told.
+        made = await engine.execute_tool(run, pm, 'spawn_worker', {'role': 'slides', 'task': 'スライドを作成する', 'profile_id': 'local'})
+        worker = engine.agents[made['agent_id']]
+        assert 'SLIDES_BODY' in engine._policy(run, worker) and 'UNRELATED_BODY' not in engine._policy(run, worker)
+        # Said once where the human follows the work.
+        said = [row['text'] for row in engine.events if row['kind'] == 'skill']
+        assert said == ['依頼文で指定されたスキルを、全担当の指示に最初から入れました: $official-pdf-report、$report-docx、$modern-slides']
+        # The catalog and the tool are as they were.
+        assert 'read_skill' in {tool['name'] for tool in engine._model_tools(run, pm)}
+        assert all('content' not in item for item in run['skills']['skills'])
+    finally:
+        await engine.close()
+
+
+async def test_a_name_that_is_not_one_skill_is_not_guessed_at_and_long_skills_are_left_to_be_read(tmp_path):
+    from workbench import skills as module
+    engine, work = await team(tmp_path)
+    named_skill(work, 'twice', 'FIRST_BODY', folder='a')
+    named_skill(work, 'twice', 'SECOND_BODY', folder='b')
+    named_skill(work, 'short', 'SHORT_BODY')
+    named_skill(work, 'long-one', 'L' * 20000)
+    named_skill(work, 'long-two', 'M' * 20000)
+    try:
+        # Two skills share the name, one name has no skill, a price is not a skill: none of them is put in.
+        run, pm = await start(engine, max_workers=0, task='$twice と $missing の手順で、$100 の見積もりを $short. に従って作成')
+        policy = engine._policy(run, pm)
+        assert 'SHORT_BODY' in policy and 'FIRST_BODY' not in policy and 'SECOND_BODY' not in policy
+        assert run['_named_skills'][1] == []
+        # Named twice: once in the instructions.
+        catalog = run['_skill_catalog']
+        ids, later = catalog.named('$short、$SHORT、$short')
+        assert len(ids) == 1 and later == [] and catalog.named(None) == ([], []) and catalog.named('no skill here') == ([], [])
+        assert catalog.named_prompt([], []) == ''
+    finally:
+        await engine.close()
+    # What does not fit is named, with the tool to read it.
+    (tmp_path / 'second').mkdir()
+    engine, work = await team(tmp_path / 'second')
+    named_skill(work, 'short', 'SHORT_BODY')
+    named_skill(work, 'long-one', 'L' * 20000)
+    named_skill(work, 'long-two', 'M' * 20000)
+    original = module.MAX_NAMED_CHARS
+    module.MAX_NAMED_CHARS = 25000
+    try:
+        run, pm = await start(engine, max_workers=0, task='$long-one、$long-two、$short の手順で作成')
+        policy = engine._policy(run, pm)
+        assert 'L' * 20000 in policy and 'M' * 20000 not in policy and 'SHORT_BODY' in policy
+        assert 'Also named, and too long to include here: $long-two. Read each with read_skill' in policy
+        said = [row['text'] for row in engine.events if row['kind'] == 'skill']
+        assert said == ['依頼文で指定されたスキルを、全担当の指示に最初から入れました: $long-one、$short（長いため read_skill で読むもの: $long-two）']
+    finally:
+        module.MAX_NAMED_CHARS = original
+        await engine.close()
+
+
+async def test_a_request_that_names_no_skill_leaves_the_instructions_as_they_were(tmp_path):
+    engine, work = await team(tmp_path)
+    named_skill(work, 'report-docx', 'DOCX_BODY')
+    try:
+        run, pm = await start(engine, max_workers=0, task='要約を作成してください')
+        policy = engine._policy(run, pm)
+        assert 'DOCX_BODY' not in policy and 'Skills the human named in the request' not in policy
+        assert run['_named_skills'] == ([], []) and not [row for row in engine.events if row['kind'] == 'skill']
+    finally:
+        await engine.close()
