@@ -1098,7 +1098,9 @@ A verdict of "fix" with no file saved since the report, after the one
 send-back, is `_review_unaddressed`: `_review_header` stands at the head of
 the result, `_run_status` ends the run as `incomplete`
 (`run_status_reason` gives `review_unaddressed`), and
-`deliverables.unaddressed` is published with the run.
+`deliverables.unaddressed` is published with the run. The send-back is an
+event of kind `review`. `_review_settle` looks at a report that the gate
+never saw (the coordinator ended without it) once everyone has ended.
 `Engine.review_default` is the default of the `review` key of a run;
 tests and scripted fixtures set it to False.
 

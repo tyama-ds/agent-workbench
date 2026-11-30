@@ -603,8 +603,8 @@ class VerificationMixin:
         if reviewer.status != 'done' or reviewer.pending:
             return ('[application notice] Before this work is handed in, a reviewer that took no part in it reads the saved '
                     f'files: {reviewer.name} (worker_id {reviewer.id}) is doing that now. Call wait_for_workers. When its report '
-                    'arrives, correct what it found, or say for each finding in your result why it stands; then finish. '
-                    'Do not finish before the report has arrived.')
+                    'arrives, correct what it found in the files and save them again; then finish. Where a finding is '
+                    'mistaken, say so for that finding in your result. Do not finish before the report has arrived.')
         report = next((row['text'] for row in reversed(reviewer.results)), '')
         verdict = re.search(r'VERDICT\s*[:：]\s*(pass|fix)', report, re.I)
         writes = run.get('_output_writes') or {}
@@ -616,10 +616,18 @@ class VerificationMixin:
         if state['verdict'] != 'pass' and not changed and not state.get('pressed'):
             # The report asks for corrections and no file was saved since: said once.
             state['pressed'] = True
+            # Real-machine case: the work ended as "review findings not addressed" and nothing showed whether the
+            # coordinator had been sent back. It is said where the human follows the work.
+            self.event(run['id'], agent.id, 'review', '提出前レビュー: 判定は「'
+                       + {'fix': '要修正'}.get(state['verdict'], '判定の記載なし')
+                       + '」で、報告のあとに保存し直されたファイルがないため、PM に指摘を差し戻しました（1 回）')
             return ('[application notice] The reviewer found things to correct, and no file has been saved since its report:\n'
-                    + self.redact(report[:self.REVIEW_REPORT]) + '\nCorrect each finding now and save the files, then finish. '
-                    'Where a finding is mistaken, say so for each one in your result. If you finish without saving any file '
-                    'again, the work is shown to the human as not complete ("review findings not addressed") and they decide.')
+                    + self.redact(report[:self.REVIEW_REPORT]) + '\nDo not finish yet. Correct each finding in the file it '
+                    'names and save that file again (for a document: docx_edit, or docx_write with the whole content); what a '
+                    'file lacks is added to the file. Stating the correction only in your result does not correct the file. '
+                    'Where a finding is mistaken, say so for that finding in your result. Then finish. If you finish without '
+                    'having saved any file again, the work is shown to the human as not complete ("review findings not '
+                    'addressed") and they decide.')
         state['state'] = 'reported'
         self._deliverables_publish(run)
         self.event(run['id'], agent.id, 'review', '提出前レビュー: 判定は「'
@@ -644,8 +652,31 @@ class VerificationMixin:
         return ('【アプリの確認】レビューの指摘が未対応です。提出前レビューの判定は「要修正」で、指摘のあとに保存し直された'
                 'ファイルはありません。指摘の内容は、この結果の末尾にあります。この作業は「完了」ではなく「未完了」として表示します。\n\n')
 
+    def _review_settle(self, run):
+        """Everyone has ended and the reviewer's report was never looked at by the gate: it is looked at now.
+
+        The coordinator can end without the gate (a plain answer at the limit of model calls). The verdict
+        is then still the reviewer's, and a "fix" with nothing saved since is not "done".
+        """
+        state = run.get('_review') or {}
+        reviewer = self.agents.get(state.get('agent_id'))
+        if state.get('state') != 'requested' or reviewer is None or reviewer.status != 'done' or not reviewer.results:
+            return
+        report = reviewer.results[-1]['text']
+        verdict = re.search(r'VERDICT\s*[:：]\s*(pass|fix)', report, re.I)
+        writes = run.get('_output_writes') or {}
+        changed = sorted(name for name, record in writes.items() if state.get('shas', {}).get(name) != record.get('sha256'))
+        state.update(report=report[:self.REVIEW_REPORT], verdict=(verdict.group(1).lower() if verdict else 'unclear'),
+                     changed=changed, state='reported', unseen=True)
+        self._deliverables_publish(run)
+        lead = (run.get('pm_agent_ids') or run['agent_ids'])[0]
+        self.event(run['id'], lead, 'review', '提出前レビュー: 判定は「'
+                   + {'pass': '合格', 'fix': '要修正'}.get(state['verdict'], '判定の記載なし')
+                   + '」でした（PM はこの報告を確かめる前に終了しました）')
+
     def _review_incomplete(self, run):
         """The work has ended with the review's findings left as they were: said once, where the human follows the work."""
+        self._review_settle(run)
         if not self._review_unaddressed(run):
             run.pop('_review_unaddressed_told', None)
             return False

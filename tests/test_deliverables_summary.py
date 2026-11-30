@@ -174,3 +174,77 @@ assert.ok(lines().includes('要修正（指摘が未対応のまま終了しま�
 ui.deliverablesSignature='';renderDeliverables({...live,deliverables:{files:[{name:'summary.docx',path:'C:\\out\\summary.docx',by:'PM'}],review:'fix',resaved:['summary.docx'],unaddressed:false}});
 assert.ok(lines().includes('要修正（指摘あり） · 指摘のあとに保存し直されたファイル: summary.docx'));
 ''')
+
+
+@pytest.mark.review
+async def test_the_send_back_is_said_where_the_human_follows_the_work_and_is_plain_about_the_file(tmp_path):
+    """Real-machine case: the work ended as "review findings not addressed", the coordinator had corrected nothing,
+    and nothing showed whether it had been sent back at all."""
+    engine, work = configured(tmp_path, None)
+    engine.kick = lambda agent: None
+    try:
+        run, pm = await start(engine, max_workers=0, task='要約を summary.docx に保存して')
+        pm.pending.clear()
+        await engine.execute_tool(run, pm, 'docx_write', {'path': str(work / 'summary.docx'), 'expected_sha256': 'missing', 'paragraphs': ['要約']})
+        held = await engine.execute_tool(run, pm, 'finish_work', {'summary': '保存しました。'})
+        # While the reviewer reads: what it finds is corrected in the files, not explained away.
+        assert 'correct what it found in the files and save them again' in held['error'] and 'why it stands' not in held['error']
+        reviewer = next(agent for agent in engine.agents.values() if agent.role == 'reviewer')
+        reviewer.results.append({'text': 'VERDICT: fix\n1. summary.docx: 使った号が最新号であることの根拠がありません。', 'revision': 1})
+        reviewer.status = 'done'
+        reviewer.pending.clear()
+        pm.pending.clear()
+        assert not [row for row in engine.events if '差し戻しました' in row['text']]
+        back = await engine.execute_tool(run, pm, 'finish_work', {'summary': '最新号であることは確認済みです。'})
+        assert back['ok'] is False and back['code'] == 'review_pending'
+        assert 'Do not finish yet' in back['error'] and '最新号であることの根拠' in back['error']
+        assert 'Stating the correction only in your result does not correct the file' in back['error'] and 'docx_edit' in back['error']
+        sent = [row['text'] for row in engine.events if row['kind'] == 'review' and '差し戻しました' in row['text']]
+        assert sent == ['提出前レビュー: 判定は「要修正」で、報告のあとに保存し直されたファイルがないため、PM に指摘を差し戻しました（1 回）']
+        # Corrected in the file and saved again: done, and the send-back was said once.
+        read = await engine.execute_tool(run, pm, 'docx_read', {'path': str(work / 'summary.docx')})
+        await engine.execute_tool(run, pm, 'docx_write', {'path': str(work / 'summary.docx'), 'expected_sha256': read['sha256'],
+                                                           'paragraphs': ['要約', '使った号: 2026 年 10 月号（発行日の一覧で最新であることを確認）']})
+        pm.pending.clear()
+        done = await engine.execute_tool(run, pm, 'finish_work', {'summary': '根拠を追記しました。'})
+        assert done.get('ok') is not False and not done['summary'].startswith('【アプリの確認】レビューの指摘が未対応')
+        pm.status = 'done'
+        engine._run_status(run)
+        assert run['status'] == 'done' and run['deliverables']['resaved'] == ['summary.docx']
+        assert len([row for row in engine.events if '差し戻しました' in row['text']]) == 1
+    finally:
+        await engine.close()
+
+
+@pytest.mark.review
+@pytest.mark.parametrize('report,status', [('VERDICT: fix\n1. summary.docx: 表がありません。', 'incomplete'),
+                                           ('VERDICT: pass\n問題ありません。', 'done')])
+async def test_a_review_the_coordinator_never_looked_at_is_settled_when_everyone_has_ended(tmp_path, report, status):
+    """The coordinator can end without the gate (a plain answer at the limit of model calls): the reviewer's verdict
+    still counts, and a "fix" is not "done"."""
+    engine, work = configured(tmp_path, None)
+    engine.kick = lambda agent: None
+    try:
+        run, pm = await start(engine, max_workers=0, task='要約を summary.docx に保存して')
+        pm.pending.clear()
+        await engine.execute_tool(run, pm, 'docx_write', {'path': str(work / 'summary.docx'), 'expected_sha256': 'missing', 'paragraphs': ['要約']})
+        held = await engine.execute_tool(run, pm, 'finish_work', {'summary': '保存しました。'})
+        assert held['code'] == 'review_pending' and run['_review']['state'] == 'requested'
+        reviewer = next(agent for agent in engine.agents.values() if agent.role == 'reviewer')
+        engine._run_status(run)
+        assert run['_review']['state'] == 'requested'                    # the reviewer is still reading: nothing is settled
+        reviewer.results.append({'text': report, 'revision': 1})
+        reviewer.status = 'done'
+        reviewer.pending.clear()
+        pm.pending.clear()
+        pm.status = 'done'                                               # ended without finishing through the gate
+        engine._run_status(run)
+        assert run['_review']['state'] == 'reported' and run['status'] == status
+        assert run['deliverables']['review'] == ('fix' if status == 'incomplete' else 'pass')
+        said = [row['text'] for row in engine.events if row['kind'] == 'review' and 'PM はこの報告を確かめる前に終了しました' in row['text']]
+        assert len(said) == 1 and ('要修正' if status == 'incomplete' else '合格') in said[0]
+        assert len([row for row in engine.events if row['kind'] == 'incomplete']) == (1 if status == 'incomplete' else 0)
+        engine._run_status(run)
+        assert len([row for row in engine.events if 'PM はこの報告を確かめる前に終了しました' in row['text']]) == 1   # said once
+    finally:
+        await engine.close()
