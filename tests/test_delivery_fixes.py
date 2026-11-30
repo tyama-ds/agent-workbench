@@ -1212,3 +1212,61 @@ async def test_operating_pages_in_the_browser_is_chosen_for_one_piece_of_work(tm
         await engine.close()
     page = (Path(__file__).resolve().parents[1] / 'static' / 'index.html').read_text(encoding='utf-8')
     assert 'id="browserOperationAllow" type="checkbox"' in page and 'パソコンの画面全体の操作とは別の設定です' in page
+
+
+async def test_a_pdf_that_could_not_be_obtained_is_named_with_the_files_that_were_not_made(tmp_path, monkeypatch):
+    """Real-machine case: the publisher's address of the report answered 404. The document and the slides were, rightly,
+    not made from nothing; the result did not say in one place that this was why."""
+    from aiohttp import web
+    from test_web_phase9 import http_server, pin
+
+    def refusing(seen):
+        async def handler(request):
+            seen.append(request.path)
+            if request.path.startswith('/missing/'):
+                return web.Response(status=404, text='The specified blob does not exist.')
+            return web.Response(status=403, text='<html>Access Denied</html>', content_type='text/html')
+        return handler
+    seen = []
+    pin(monkeypatch)
+    engine, work = configured(tmp_path, None)
+    engine.settings.value['search']['enabled'] = True
+    engine.kick = lambda agent: None
+    try:
+        async with http_server(refusing(seen)) as port:
+            gone = f'http://www.iea.example:{port}/missing/WorldEnergyOutlook2026.pdf'
+            refused = f'http://www.iea.example:{port}/files/WorldEnergyOutlook2026.pdf'
+            run, pm = await start(engine, max_workers=0, review=False,
+                                  task='報告書 PDF の内容をもとに、要約を report.docx に、スライドを slides.pptx に保存して')
+            pm.pending.clear()
+            for url, status in ((gone, 'HTTP 404'), (refused, 'HTTP 403')):
+                with pytest.raises(ValueError, match=status):
+                    await engine.execute_tool(run, pm, 'web_fetch', {'url': url})
+            with pytest.raises(ValueError):
+                await engine.execute_tool(run, pm, 'web_fetch', {'url': f'http://www.iea.example:{port}/reports/page'})
+            assert list(run['_pdf_failed']) == [gone, refused]                       # only addresses that name a PDF
+            # Sent back for the missing files: told which PDFs were not obtained, and to say so in one sentence.
+            held = await engine.execute_tool(run, pm, 'finish_work', {'summary': '作成できませんでした。'})
+            assert held['ok'] is False and held['code'] == 'outputs_missing'
+            assert 'did not get them' in held['error'] and gone in held['error'] and 'HTTP 404 (not found)' in held['error']
+            assert 'say that in one sentence in your result' in held['error']
+            # The result names them beside the missing files, whatever the coordinator wrote.
+            done = await engine.execute_tool(run, pm, 'finish_work', {'summary': '作成できませんでした。'})
+            assert 'この作業で取得できなかった PDF: ' in done['summary'] and gone in done['summary'] and 'HTTP 403' in done['summary']
+            assert 'PDF の内容をもとに作るよう依頼された成果物は、この PDF が無いと作れません' in done['summary']
+    finally:
+        await engine.close()
+
+
+async def test_missing_files_without_a_failed_pdf_are_reported_as_before(tmp_path):
+    engine, work = configured(tmp_path, None)
+    engine.kick = lambda agent: None
+    try:
+        run, pm = await start(engine, max_workers=0, review=False, task='要約を report.docx に保存して')
+        pm.pending.clear()
+        held = await engine.execute_tool(run, pm, 'finish_work', {'summary': '完了。'})
+        assert held['code'] == 'outputs_missing' and 'did not get them' not in held['error']
+        done = await engine.execute_tool(run, pm, 'finish_work', {'summary': '完了。'})
+        assert '成果物は作られていません' in done['summary'] and '取得できなかった PDF' not in done['summary']
+    finally:
+        await engine.close()

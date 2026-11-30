@@ -887,6 +887,17 @@ the human turned it on (0.1.1.dev61; off by default).
   other. A page that a window read and that links to the file comes first
   (`_browser_from`).
 
+## Skills named in the request (0.1.1.dev97)
+
+- `SkillCatalog.named(task)` finds "$name" in the request and returns the
+  ids of the skills to include (a name that exactly one skill has; at most
+  `MAX_NAMED_SKILLS`, `MAX_NAMED_CHARS`) and the names left to be read.
+  `start_run` keeps it as `run['_named_skills']` and says it once in an
+  event of kind `skill`.
+- `_policy` appends `SkillCatalog.named_prompt` for every agent of the run
+  (not for ordered work): the SKILL.md text under a heading that keeps the
+  catalog's rule (procedures, not permissions).
+
 ## A refused PDF handed over by the human (0.1.1.dev94)
 
 - `run['human_fetch']` is the start screen's tick (`_human_fetch_chosen`:

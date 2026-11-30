@@ -150,6 +150,7 @@ def _pdf_too_large(declared: int | None, limit: int) -> str:
               "or save the file into a read folder.")
 
 
+SHORT_REPORT_PAGES = 10  # a file saved as "the report of the page" with fewer pages is said to be in doubt
 BROWSER_TRY_STATUSES = frozenset({403, 202})  # a filter's answers; a missing page or a rate limit is not retried
 # A page that asks a person to show they are one (a box to tick, pictures to choose): a person can pass it.
 PERSON_CHECK_WORDS = ("captcha", "are you a robot", "are you human", "verify you are human", "verifying you are human",
@@ -1244,11 +1245,28 @@ class WebTools:
             result["linked_pdf"] = {key: saved[key] for key in ("pdf_id", "url", "pages", "title") if key in saved}
             result["linked_pdf_note"] = ("This page links to its full report. The same window opened that file next and saved it: "
                                          "read it with pdf_read and this pdf_id. It need not be fetched again.")
+            pages, other = saved.get("pages") or 0, report_address(final)
+            if 0 < pages < SHORT_REPORT_PAGES:
+                # Real-machine case: what was saved as "the report" was a five-page summary in another language,
+                # and the work was written from it. A file this short is said to be in doubt, and where the
+                # report's own address is known and is another one, that address is named.
+                result["linked_pdf_note"] = (
+                    f"This page links to {address}; the same window opened that file next and saved it (pdf_id above). It has "
+                    f"only {pages} pages: it may be a summary or a translation and not the full report. Check its title and "
+                    "language with pdf_read before you use it, and do not present it as the full report unless it is.")
+                if other and _handed_key(other) != _handed_key(address):
+                    result["report_address"] = other
+                    result["report_address_note"] = ("The full report of this issue is expected at this address. Fetch it with "
+                                                     "web_fetch next.")
+                return (f"; the file it links to was saved in the same window ({pages} pages: perhaps a summary or a "
+                        "translation, not the full report)")
             return f"; the report it links to was saved in the same window ({saved.get('pages')} pages)"
         reason = (f"HTTP {linked.get('status')}" if linked.get("status") else str(linked.get("kind") or "nothing arrived"))
         self._browser_tried[address] = f"opened from its page in the same window: {reason}"
         result["linked_pdf_note"] = (f"The page links to {address}; the same window opened it next and did not get the file ({reason}). "
-                                     "That address is not tried again in this work.")
+                                     + ("No window is opened for that address again in this work. Fetch it with web_fetch next: "
+                                        "the human agreed to save a refused PDF in their own browser and hand it over, and will be "
+                                        "asked." if self._human_fetch else "That address is not tried again in this work."))
         return f"; the report it links to was not obtained ({reason})"
 
     @staticmethod

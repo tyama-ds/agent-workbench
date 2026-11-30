@@ -297,12 +297,33 @@ def _step(name):
     _STEP[0] = name
 
 
+# A part of an address that names the language of a translation ("/thai/text.pdf", "/fr/report.pdf").
+_OTHER_LANGUAGES = frozenset((
+    'arabic', 'chinese', 'french', 'german', 'italian', 'japanese', 'korean', 'portuguese', 'russian', 'spanish', 'thai',
+    'turkish', 'vietnamese', 'indonesian', 'hindi', 'bengali', 'polish', 'dutch', 'ukrainian', 'persian', 'farsi',
+    'ar', 'zh', 'fr', 'de', 'it', 'ja', 'ko', 'pt', 'ru', 'es', 'th', 'tr', 'vi', 'id', 'hi', 'pl', 'nl', 'uk', 'fa',
+    'zh-cn', 'zh-tw', 'zh-hans', 'zh-hant', 'pt-br'))
+
+
+def address_language(address):
+    """The language a part of the address names when it is not English, or ''."""
+    for part in urlsplit(address).path.casefold().split('/'):
+        if part in _OTHER_LANGUAGES:
+            return part
+    return ''
+
+
 def main_pdf_link(rows, page_url):
     """The one link of a read page that is its full report on the page's own site, or ''.
 
     A link counts when its address names a PDF. It is taken when its words say "full report" (or the like),
     or its file is named text.pdf / full*.pdf, or when it is the only PDF link of the site on the page.
     Several candidates and no such sign: none is taken, and the choice stays with whoever reads the page.
+
+    Real-machine case: the page of an issue listed the report in several languages, each as ".../<language>/
+    text.pdf"; the first in the page was the Thai summary of five pages, and it was saved as "the report".
+    Among the links that qualify, one in the page's own language (English unless the page's address names
+    another) comes before a translation.
     """
     from urllib.parse import urlsplit, urldefrag
     host, found = urlsplit(page_url).hostname, {}
@@ -317,10 +338,16 @@ def main_pdf_link(rows, page_url):
         if parts.hostname != host or 'pdf' not in (parts.path + '?' + parts.query).lower() or len(address) > 2000:
             continue
         found.setdefault(address, row[1])
+    own = address_language(page_url)
+    marked = []
     for address, words in found.items():
         name = urlsplit(address).path.rsplit('/', 1)[-1].lower()
         if _FULL_REPORT.search(words) or name == 'text.pdf' or name.startswith('full'):
-            return address
+            marked.append(address)
+    # The page's own language first; the order of the page decides among equals.
+    marked.sort(key=lambda address: address_language(address) not in ('', own))
+    if marked:
+        return marked[0]
     return next(iter(found)) if len(found) == 1 else ''
 
 

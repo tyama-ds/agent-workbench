@@ -22,6 +22,7 @@ from test_engine import configured, start
 from test_web_phase9 import http_server, pin
 
 REPORT = make_pdf(['World Economic Outlook', 'Executive summary. Growth is 3.2 percent.'], title='WEO (test)')
+LONG_REPORT = make_pdf([f'World Economic Outlook, page {number}. Growth is 3.2 percent.' for number in range(1, 13)], title='WEO (test, 12 pages)')
 PAGE = '<html><head><title>World Economic Outlook Reports</title></head><body><h1>Reports</h1><a href="/files/weo.pdf">Full report</a></body></html>'
 
 
@@ -561,16 +562,17 @@ async def test_what_a_window_read_is_given_again_and_the_report_it_opened_next_c
     pin(monkeypatch)
     async with http_server(refusing(seen)) as port:
         base = f'http://www.reports.example:{port}'
-        linked = {'kind': 'download', 'url': base + '/files/weo.pdf', 'status': 200, 'file': 'shown.pdf', 'bytes': len(REPORT)}
-        tools, opened = tools_with(tmp_path, {'/issue': {'title': 'October issue', 'html': PAGE, 'linked': linked, 'linked_data': REPORT},
+        linked = {'kind': 'download', 'url': base + '/files/weo.pdf', 'status': 200, 'file': 'shown.pdf', 'bytes': len(LONG_REPORT)}
+        tools, opened = tools_with(tmp_path, {'/issue': {'title': 'October issue', 'html': PAGE, 'linked': linked, 'linked_data': LONG_REPORT},
                                               '/other': {'title': 'April issue', 'html': PAGE,
                                                          'linked': {**linked, 'kind': 'page', 'status': 403, 'file': '', 'bytes': 0}}})
         page = await tools.execute('web_fetch', {'url': base + '/issue'})
         # The page, its links, and the report the same window opened next.
         assert 'Reports' in page['text'] and page['pdf_links'] == [{'url': base + '/files/weo.pdf', 'text': 'Full report'}]
-        assert page['linked_pdf']['pages'] == 2 and page['linked_pdf']['pdf_id'] in tools.pdf_ids and 'pdf_read' in page['linked_pdf_note']
+        assert page['linked_pdf']['pages'] == 12 and page['linked_pdf']['pdf_id'] in tools.pdf_ids and 'pdf_read' in page['linked_pdf_note']
+        assert 'This page links to its full report' in page['linked_pdf_note']
         assert tools.browser_log == [{'url': base + '/issue', 'outcome': 'success',
-                                      'detail': 'page read; the report it links to was saved in the same window (2 pages)'}]
+                                      'detail': 'page read; the report it links to was saved in the same window (12 pages)'}]
         # Asked for again, by this agent or another: the same snapshot, and no second window.
         again = await tools.execute('web_fetch', {'url': base + '/issue'})
         assert again['text'] == page['text'] and again['snapshot_id'] == page['snapshot_id'] and 'not opened again' in again['fetched_note']
@@ -993,3 +995,59 @@ def test_old_folders_that_a_run_had_to_leave_behind_are_removed_later(tmp_path, 
     assert selenium_runner._sweep_retained() == 1
     assert not old.exists() and fresh.exists() and other.exists() and plain.exists()
     assert selenium_runner._sweep_retained() == 0
+
+
+def test_of_several_language_versions_the_one_in_the_pages_own_language_is_the_report(tmp_path):
+    """Real-machine case: the page of an issue listed ".../october/thai/text.pdf" before ".../october/english/text.pdf";
+    the Thai summary (five pages) was saved as "the report", and the work was written from two pages of content."""
+    page = 'https://www.imf.org/en/publications/weo/issues/2026/10/13/world-economic-outlook-october-2026'
+    base = 'https://www.imf.org/-/media/files/publications/weo/2026/october/'
+    thai, french, english = base + 'thai/text.pdf', base + 'french/text.pdf', base + 'english/text.pdf'
+    pick, language = worker.main_pdf_link, worker.address_language
+    assert pick([[thai, 'Thai'], [french, 'French'], [english, 'English']], page) == english
+    assert pick([[thai, 'Full Report'], [english, 'English']], page) == english            # also against the words of the link
+    assert pick([[thai, 'Thai'], [base + 'text.pdf', 'Report']], page) == base + 'text.pdf'   # no language named: the page's own
+    assert pick([[thai, 'Thai'], [french, 'French']], page) == thai                         # only translations: the first, as before
+    # A page that is itself in another language takes that language's file.
+    japanese_page = 'https://www.imf.org/ja/publications/weo/issues/2026/10/13/outlook'
+    assert pick([[english, 'English'], [base + 'japanese/text.pdf', '日本語'], [base + 'ja/text.pdf', '日本語']], japanese_page) == english
+    assert pick([[thai, 'Thai'], [base + 'ja/text.pdf', '全文']], japanese_page) == base + 'ja/text.pdf'
+    assert language(thai) == 'thai' and language(english) == '' and language(japanese_page) == 'ja'
+    assert language('https://example.org/thailand/report.pdf') == '' and language('https://example.org/ES/x.pdf') == 'es'
+    # In the window: the English file is the one that is followed.
+    result, window, _ = run_fetch(tmp_path, {'links': [[thai, 'Thai'], [english, 'English']], 'files': {thai: REPORT, english: REPORT}},
+                                  url=page, follow=True)
+    assert result['linked']['url'] == english and moves(window) == [('get', page), ('follow', english)]
+
+
+async def test_a_file_too_short_to_be_the_report_is_said_to_be_in_doubt(tmp_path, monkeypatch):
+    from workbench import webtools
+    seen = []
+    pin(monkeypatch)
+    async with http_server(refusing(seen)) as port:
+        base = f'http://www.reports.example:{port}'
+        short = {'kind': 'download', 'url': base + '/files/thai/weo.pdf', 'status': 200, 'file': 'shown.pdf', 'bytes': len(REPORT)}
+        monkeypatch.setattr(webtools, 'report_address', lambda url: base + '/files/english/text.pdf' if '/issue' in url else '')
+        tools, opened = tools_with(tmp_path, {'/issue': {'title': 'October issue', 'html': PAGE, 'linked': short, 'linked_data': REPORT}})
+        page = await tools.execute('web_fetch', {'url': base + '/issue'})
+        # It is kept and can be read, but it is not called the full report, and the report's own address is named.
+        assert page['linked_pdf']['pages'] == 2 and page['linked_pdf']['pdf_id'] in tools.pdf_ids
+        assert 'It has only 2 pages: it may be a summary or a translation and not the full report' in page['linked_pdf_note']
+        assert page['report_address'] == base + '/files/english/text.pdf' and 'Fetch it with web_fetch next' in page['report_address_note']
+        assert tools.browser_log == [{'url': base + '/issue', 'outcome': 'success', 'detail':
+                                      'page read; the file it links to was saved in the same window (2 pages: perhaps a summary or a '
+                                      'translation, not the full report)'}]
+        # The short file is at the report's own address: no other address is named.
+        same = {**short, 'url': base + '/files/english/text.pdf'}
+        tools, opened = tools_with(tmp_path, {'/issue': {'title': 'October issue', 'html': PAGE, 'linked': same, 'linked_data': REPORT}})
+        page = await tools.execute('web_fetch', {'url': base + '/issue'})
+        assert 'It has only 2 pages' in page['linked_pdf_note'] and 'report_address' not in page
+        # The link was refused in the window, and the human agreed to hand files over: the agent is told to fetch it next.
+        refused = {**short, 'kind': 'page', 'status': 403, 'file': '', 'bytes': 0}
+        tools, opened = tools_with(tmp_path, {'/issue': {'title': 'October issue', 'html': PAGE, 'linked': refused}})
+        tools.use_human_fetch()
+        page = await tools.execute('web_fetch', {'url': base + '/issue'})
+        assert 'Fetch it with web_fetch next' in page['linked_pdf_note'] and 'will be asked' in page['linked_pdf_note']
+        with pytest.raises(WebToolError, match='already tried this address once'):
+            await tools.execute('web_fetch', {'url': base + '/files/thai/weo.pdf'})
+        assert tools.human_fetch_pending() == base + '/files/thai/weo.pdf'      # the human is the next to be asked
