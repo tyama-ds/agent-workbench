@@ -144,8 +144,11 @@ HUMAN_FETCH_POLICY = (
     ' For this work the human agreed to fetch a refused PDF themselves: when a site refuses web_fetch for an address that '
     'names a PDF (and the browser window, where allowed, fails as well), the application asks the human to open the address '
     'in their own browser, save the file and hand it over, and returns that file as the result of web_fetch (fetched_with '
-    'says so). You do not ask for this and need no ask_user for it; if the human does not hand the file over, do not ask '
-    'again for that address. Confirm from the title and first pages that the file is the document you asked for.')
+    'says so). Where the work has no PDF yet and the page of a report is refused, the human is asked in the same way to open '
+    'that page and hand over the report\'s PDF, and web_fetch of the page returns that PDF. You do not ask for this and need '
+    'no ask_user for it; in particular, do not ask the human to put a PDF into a folder while this is on. If the human does '
+    'not hand the file over, do not ask again for that address. Confirm from the title and first pages that the file is the '
+    'document you asked for.')
 
 # Only in a piece of work for which the human allowed it.
 BROWSER_TRY_POLICY = (

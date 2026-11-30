@@ -4,6 +4,63 @@ Historical PR handoff evidence, source/run/artifact links and exact snapshot pro
 are available in the [verification evidence index](evidence/README.md). The current PR
 overview keeps only the latest head’s checks; archived claims retain their original scope.
 
+## 0.1.1.dev98 — Table figures are looked up on the page they name; a refused report page is handed over too (2026-11-30)
+
+Real-machine check of dev97 (IMF World Economic Outlook with the human's
+hand-over, and the IEA report whose file address is gone).
+
+- The document's table gave "米国 2.0 / 2.1", "ユーロ圏 1.2 / 1.1", "中国
+  4.8 / 4.2" and "インド 6.6 / 6.2" with "p.26" as the source; page 26 of
+  the PDF reads 2.3 / 2.3, 1.1 / 1.2, 4.5 / 4.0 and 7.0 / 7.0. The page
+  number was right and every quotation agreed, so no check looked at the
+  cells.
+  - For the saved .docx and .pptx files, every table row that has "p.N" in
+    one of its cells is now compared with that page of the PDF the work
+    read (`workbench/tablecheck.py`): the line of the page that begins
+    with the row's heading (Japanese headings of countries, regions and a
+    few terms are looked up under their English names) must bear the
+    row's figures, in order. A row whose heading is not found on the page
+    is counted as "not compared", never as wrong.
+  - Rows that do not agree send the coordinator back once (event:
+    「表の数値の照合: … PM に差し戻しました（1 回）」). What still does
+    not agree afterwards is marked in the file by the application, in the
+    cell that names the page: 「（PDF 値と不一致: p.N では x.x …）」, and
+    the result lists the rows with what the page says.
+- The same item had other values in the document and in the slides
+  (the slides were right). Where the tables of two files give years over
+  their columns, the values of each common year are compared under the
+  same heading; otherwise rows that name the same page are compared. The
+  differences are part of the send-back and are listed in the result
+  ("「米国 2026」: summary.docx は 2.0 ／ slides.pptx は 2.3"), with the
+  remark that tables of different measures may differ.
+- Two note files ("…_fixnote.txt", "…_slides_fixed.txt") were saved beside
+  the deliverables; one told to change right figures to wrong ones.
+  - The instructions for file operations now say to save only the files
+    the request asks for, and not notes, lists of corrections or
+    intermediate copies.
+  - Where the request names its files, the result lists files that this
+    work saved in the same folder under other names as 「依頼外のファイル」
+    (a PDF saved as downloaded is not counted).
+- IEA: the publisher's file address answers 404 and the report's page 403.
+  No card appeared (only refused PDF addresses were asked about), and the
+  coordinator asked twice in words to put the PDF into a folder.
+  - In a work for which the human agreed to hand files over, that is about
+    a PDF (the request says so, or a PDF was touched) and holds none, a
+    refused page (HTTP 403 or 202; after the window's try, where allowed)
+    is now asked about as well: 「このページを自分のブラウザーで開き、報告書
+    の PDF を保存して渡してください」, with the page's address as the link.
+    A refused PDF address still comes first; at most two pages per work,
+    within the five requests; none once the work has a PDF.
+  - The file is taken in as before, and the agent is told that it is the
+    PDF the human saved from that page, not the page. The instructions
+    say not to ask the human to put a PDF into a folder while this is on,
+    and the refusal after "not handed over" repeats it.
+  - As before: the application opens nothing, drives no browser and looks
+    into no folder; nothing about the site's refusal is worked around.
+- Not verified here: the comparison on the real IMF table page (line
+  breaks and note marks of the real PDF), and the page card on the real
+  IEA site.
+
 ## 0.1.1.dev97 — Skills named in the request are in every agent's instructions; the report in the page's language (2026-11-30)
 
 Real-machine check of dev96 with three of the user's own skills (SKILL.md)
