@@ -473,8 +473,12 @@ async def test_the_human_is_asked_to_save_the_report_from_a_refused_page(tmp_pat
             assert len(events) == 1 and '拒否されたページから人が保存' in events[0] and page in events[0]
             # The page again: the PDF again. Another refused page: the work has its PDF, nobody is asked.
             assert (await engine.execute_tool(run, pm, 'web_fetch', {'url': page}))['pdf_id'] == result['pdf_id']
-            with pytest.raises(ValueError, match=r'HTTP 403 \(access refused\)$'):
+            with pytest.raises(ValueError) as other:
                 await engine.execute_tool(run, pm, 'web_fetch', {'url': f'http://www.iea.example:{port}/reports/other'})
+            assert pm.approval is None and 'HTTP 403' in str(other.value)
+            assert f"人がすでに報告書の PDF を渡しています: pdf_id {result['pdf_id']}（2 ページ、{page} から保存）" in str(other.value)
+            # The same page written with a closing "/": the same file, nobody is asked.
+            assert (await engine.execute_tool(run, pm, 'web_fetch', {'url': page + '/'}))['pdf_id'] == result['pdf_id']
             assert pm.approval is None
             # Not handed over: the agent is told not to ask for it in words either.
             await engine.stop_run(run['id'])
@@ -485,5 +489,53 @@ async def test_the_human_is_asked_to_save_the_report_from_a_refused_page(tmp_pat
             with pytest.raises(ValueError) as refused:
                 await call
             assert 'このページを自分のブラウザーで開いて' in str(refused.value) and 'フォルダーに置くよう頼むこともしないでください' in str(refused.value)
+    finally:
+        await engine.close()
+
+
+async def test_two_agents_that_need_the_same_refused_page_make_one_request(tmp_path, monkeypatch):
+    """Real-machine case: the coordinator and a worker each showed a card for the same report page, and the human
+    handed the same 564-page PDF over twice."""
+    seen = []
+    pin(monkeypatch)
+    engine, work = configured(tmp_path, None)
+    engine.settings.value['search']['enabled'] = True
+    engine.kick = lambda agent: None
+    try:
+        async with http_server(refusing(seen)) as port:
+            page = f'http://www.iea.example:{port}/reports/world-energy-outlook'
+            run, pm = await start(engine, max_workers=1, human_fetch=True, task='Read the report PDF and write summary.docx')
+            spawned = await engine.execute_tool(run, pm, 'spawn_worker', {'role': 'reader', 'task': 'Read the PDF.', 'profile_id': 'local'})
+            worker = engine.agents[spawned['agent_id']]
+            first = asyncio.create_task(engine.execute_tool(run, pm, 'web_fetch', {'url': page}))
+            asked = await waiting(pm)
+            second = asyncio.create_task(engine.execute_tool(run, worker, 'web_fetch', {'url': page}))
+            third = asyncio.create_task(engine.execute_tool(run, worker, 'web_fetch', {'url': page.replace('/world-energy-outlook', '/weo-data')}))
+            await asyncio.sleep(.2)
+            assert worker.approval is None and not second.done() and not third.done()       # they wait for the one answer
+            for piece in pieces(REPORT, 400):
+                engine.approval_file(pm.id, {'approval_id': asked['id'], **piece})
+            got, same = await first, await second
+            assert same['pdf_id'] == got['pdf_id'] and 'the human was not asked again' in same['fetched_note']
+            # Another refused page of the site, asked for meanwhile: no card; the worker is told what the work has.
+            with pytest.raises(ValueError) as other:
+                await third
+            assert f"pdf_id {got['pdf_id']}（2 ページ" in str(other.value) and 'ask_user でも依頼しないでください' in str(other.value)
+            assert pm.approval is None and worker.approval is None
+            assert len([row for row in engine.events if row['kind'] == 'browser_fetch']) == 1
+            # Not handed over: the second agent gets the same refusal, and no card of its own.
+            await engine.stop_run(run['id'])
+            run, pm = await start(engine, max_workers=1, human_fetch=True, task='Read the report PDF and write summary.docx')
+            spawned = await engine.execute_tool(run, pm, 'spawn_worker', {'role': 'reader', 'task': 'Read the PDF.', 'profile_id': 'local'})
+            worker = engine.agents[spawned['agent_id']]
+            first = asyncio.create_task(engine.execute_tool(run, pm, 'web_fetch', {'url': page}))
+            asked = await waiting(pm)
+            second = asyncio.create_task(engine.execute_tool(run, worker, 'web_fetch', {'url': page}))
+            await asyncio.sleep(.2)
+            engine.resolve_approval(pm.id, {'approval_id': asked['id'], 'decision': 'reject'})
+            for call in (first, second):
+                with pytest.raises(ValueError, match='渡されませんでした'):
+                    await call
+            assert worker.approval is None and pm.approval is None
     finally:
         await engine.close()

@@ -33,7 +33,7 @@ HEADER = ['国・地域', '2026', '2027', '出典']
 WRONG = [HEADER, ['世界', '3.1', '3.4', 'p.3'], ['米国', '2.0', '2.1', 'p.3 [printed 10]'], ['ユーロ圏', '1.2', '1.1', 'p.3'],
          ['中国', '4.8', '4.2', 'p.3'], ['インド', '6.6', '6.2', 'p.3'], ['ベトナム', '6.0', '6.1', 'p.3'], ['注', '速報値', '', '']]
 RIGHT = [HEADER, ['世界', '3.1', '3.4', 'p.3'], ['米国', '2.3', '2.3', 'p.3 [printed 10]'], ['ユーロ圏', '1.1', '1.2', 'p.3'],
-         ['中国', '4.5', '4.0', 'p.3'], ['インド', '7.0', '7.0', 'p.3'], ['ベトナム', '6.0', '6.1', 'p.3']]
+         ['中国', '4.5', '4.0', 'p.3'], ['インド', '7.0', '7.0', 'p.3'], ['ベトナム', '0.7', '0.7', 'p.3']]
 
 
 def test_a_row_is_compared_with_the_line_of_its_heading_on_the_page_it_names():
@@ -55,9 +55,13 @@ def test_a_row_is_compared_with_the_line_of_its_heading_on_the_page_it_names():
     assert figures('2026年: 2.3% / −0.1、1,234.5') == [D('2.3'), D('-0.1'), D('1234.5')]
     assert figures('2030 年に 5,600 bcm') == [D('5600')] and figures('第3章') == [D('3')]
     # Which rows are looked at: those that name a page, with a heading and figures.
-    assert tablecheck.cited_rows(WRONG) == [('世界', [D('3.1'), D('3.4')], 3), ('米国', [D('2.0'), D('2.1')], 3),
-                                            ('ユーロ圏', [D('1.2'), D('1.1')], 3), ('中国', [D('4.8'), D('4.2')], 3),
-                                            ('インド', [D('6.6'), D('6.2')], 3), ('ベトナム', [D('6.0'), D('6.1')], 3)]
+    assert [row[:3] for row in tablecheck.cited_rows(WRONG)] == [
+        ('世界', [D('3.1'), D('3.4')], 3), ('米国', [D('2.0'), D('2.1')], 3), ('ユーロ圏', [D('1.2'), D('1.1')], 3),
+        ('中国', [D('4.8'), D('4.2')], 3), ('インド', [D('6.6'), D('6.2')], 3), ('ベトナム', [D('6.0'), D('6.1')], 3)]
+    # Thousands set apart by a space, in the PDF's line and in a cell, are one number.
+    assert compare('Oil', [D('3100'), D('3200')], 'Oil 3 100 3 200 3 300')[0] == 'ok'
+    assert tablecheck.cited_rows([['項目', '値', '出典'], ['石炭', '40 000 Mtce', 'p.48']]) == [
+        ('石炭', [D('40000')], 48, {'quotes': [], 'units': ['Mtce']})]
     assert tablecheck.cited_rows([['国', '2026'], ['米国', '2.3']]) == []                       # no page named: not looked at
 
 
@@ -93,10 +97,10 @@ async def saved(engine, run, pm, work, rows, slide_rows=None):
 BOTH, ONE = '要約を summary.docx に、スライドを slides.pptx に保存して', '要約を summary.docx に保存して'
 
 
-async def working(tmp_path, task=BOTH):
+async def working(tmp_path, task=BOTH, report=REPORT):
     engine, work = configured(tmp_path, None)
     engine.kick = lambda agent: None
-    (work / 'weo.pdf').write_bytes(REPORT)
+    (work / 'weo.pdf').write_bytes(report)
     run, pm = await start(engine, max_workers=0, review=False, task=task)
     pm.pending.clear()
     await engine.execute_tool(run, pm, 'pdf_read', {'path': str(work / 'weo.pdf'), 'first_page': 1, 'last_page': 3})
@@ -114,22 +118,27 @@ async def test_rows_that_the_cited_page_does_not_bear_out_are_sent_back_once_and
         assert '- summary.docx の表「米国」: 2.0 2.1（p.3） → PDF の p.3 では United States 2.3 2.3 2.3 0.3 0.2' in text
         for label, heading in (('ユーロ圏', 'Euro Area 1.3 1.1 1.2'), ('中国', 'China 5.0 4.5 4.0'), ('インド', 'India 6.6 7.0 7.0')):
             assert f'「{label}」' in text and heading in text
-        assert '「世界」' not in text and '「ベトナム」' not in text              # agrees; and not known is not a finding
+        assert '「世界」' not in text                                           # agrees
+        # No line of that heading, and the figures are not on the page at all: said, as another kind of finding.
+        assert '- summary.docx の表「ベトナム」: 6.0 6.1（p.3） → p.3 に 6.0 6.1 が見つかりません' in text
+        assert 'neither on that page of the PDF nor in a quotation of the row' in text
         assert '「米国 2026」: summary.docx は 2.0 ／ slides.pptx は 2.3' in text and '「中国 2027」: summary.docx は 4.2 ／ slides.pptx は 4.0' in text
         assert 'Do not finish yet' in text and 'never one file with a wrong figure of another' in text
         said = [row['text'] for row in engine.events if row['kind'] == 'review']
-        assert said == ['表の数値の照合: PDF と一致しない行 4 件、ファイル間で食い違う項目 4 件があるため、PM に差し戻しました（1 回）']
+        assert said == ['表の数値の照合: PDF と一致しない行 4 件、そのページに数値が見つからない行 1 件、'
+                        'ファイル間で食い違う項目 4 件があるため、PM に差し戻しました（1 回）']
         # Finished again without correcting: the rows are marked in the file, and the result says which.
         done = await engine.execute_tool(run, pm, 'finish_work', {'summary': '完成しました。'})
         assert done.get('ok') is not False
-        assert 'ページ番号のある行 6 件' in done['summary'] and '一致 1 件、不一致 4 件、照合できず 1 件' in done['summary']
+        assert 'ページ番号のある行 6 件' in done['summary'] and '一致 1 件、不一致 4 件、そのページに数値が見つからない行 1 件。' in done['summary']
+        assert 'ファイルには印を付けていません' in done['summary']
         assert 'アプリが次のファイルの該当行に「（PDF 値と不一致: …）」を付けました' in done['summary']
         assert '同じ見出しの行の数値が、ファイルの間で異なります' in done['summary']
         table = Document(io.BytesIO((work / 'summary.docx').read_bytes())).tables[0]
         cells = {row.cells[0].text: row.cells[3].text for row in table.rows}
         assert cells['米国'] == 'p.3 [printed 10]（PDF 値と不一致: p.3 では 2.3 2.3 2.3 0.3 0.2）'
         assert cells['インド'].endswith('（PDF 値と不一致: p.3 では 6.6 7.0 7.0 0.4 0.5）')
-        assert cells['世界'] == 'p.3' and cells['ベトナム'] == 'p.3'             # rows that agree, or are not known, are left alone
+        assert cells['世界'] == 'p.3' and cells['ベトナム'] == 'p.3'             # a row that agrees is left alone; so is one whose figures the page lacks
         assert len([row for row in engine.events if row['kind'] == 'review']) == 1
     finally:
         await engine.close()
@@ -147,7 +156,8 @@ async def test_corrected_rows_end_without_a_mark(tmp_path):
                                                            'paragraphs': ['世界経済見通しの要約'], 'tables': [RIGHT]})
         pm.pending.clear()
         done = await engine.execute_tool(run, pm, 'finish_work', {'summary': '表を PDF に合わせて直しました。'})
-        assert done.get('ok') is not False and '一致 5 件、不一致 0 件、照合できず 1 件' in done['summary']
+        assert done.get('ok') is not False
+        assert '一致 5 件、不一致 0 件、数値がそのページにあることだけ確認 1 件（行の見出し・引用・単位では照合できない行）。' in done['summary']
         assert '一致しません' not in done['summary'] and '付けました' not in done['summary']
         table = Document(io.BytesIO((work / 'summary.docx').read_bytes())).tables[0]
         assert all('不一致' not in cell.text for row in table.rows for cell in row.cells)
@@ -201,5 +211,74 @@ async def test_a_work_whose_request_names_no_file_lists_none(tmp_path):
     try:
         await engine.execute_tool(run, pm, 'write_text', {'path': str(work / 'note.txt'), 'text': 'note', 'expected_sha256': 'missing'})
         assert engine._unrequested_footer(run) == ''
+    finally:
+        await engine.close()
+
+
+ENERGY_PAGE = ('Oil demand in the Current Policies Scenario\n'
+               'Global oil demand rises to 114 million barrels per day by 2050 in the CPS, with no peak before then.\n'
+               'Natural gas demand reaches 5 600 bcm in 2050, and electricity demand 40 000 TWh.\n'
+               'Renewables provide 40% of generation by 2035.')
+ENERGY = make_pdf(['World Energy Outlook', 'Executive summary.', ENERGY_PAGE], title='WEO energy (test)')
+ENERGY_HEADER = ['項目', '単位', 'シナリオ・年', '値', '出典', '原文']
+ENERGY_ROWS = [ENERGY_HEADER,
+               ['油需要', 'mb/d', 'CPS 2050', '114', 'p.3', '「114 million barrels per day by 2050 in the CPS…」'],
+               ['ガス需要', 'bcm', 'CPS 2050', '5,600', 'p.3', ''],
+               ['電力需要', 'TWh', 'CPS 2050', '40 000', 'p.3', ''],
+               ['再エネ比率', '%', '2035', '40', 'p.3', ''],
+               ['石炭需要', 'Mtce', 'CPS 2050', '5 600', 'p.3', '']]
+
+
+def test_a_row_whose_heading_the_page_does_not_have_is_looked_at_by_its_quotation_or_its_figures_and_units():
+    """Real-machine case: fifteen rows like "油需要｜mb/d｜CPS 2050｜114｜p.41｜「114 million barrels per day…」"
+    against an English report: all "not compared", because the heading is Japanese."""
+    rows = {row[0]: row for row in tablecheck.cited_rows(ENERGY_ROWS)}
+    assert rows['油需要'][1:] == ([D('114')], 3, {'quotes': ['114 million barrels per day by 2050 in the CPS…'], 'units': ['mb/d']})
+    assert rows['ガス需要'][1] == [D('5600')] and rows['電力需要'][1] == [D('40000')]      # the scenario's year is not a figure
+    support = lambda name, page=ENERGY_PAGE: tablecheck.support(rows[name][1], rows[name][3], page)   # noqa: E731
+    assert tablecheck.compare('油需要', rows['油需要'][1], ENERGY_PAGE)[0] == 'unknown'
+    # The quotation stands on the page (up to its omission mark) and holds the figure.
+    assert support('油需要') == ('ok', 'quote', [], True)
+    # No quotation: the figure stands on the page with the row's unit beside it ("5 600 bcm" is one number).
+    assert support('ガス需要') == ('ok', 'unit', [], False) and support('電力需要') == ('ok', 'unit', [], False)
+    assert support('再エネ比率') == ('ok', 'unit', [], False)
+    # The figure is on the page, but not with that unit: only that much is known.
+    assert support('石炭需要') == ('present', '', [], False)
+    # The figure is not on the page: neither as a number nor in the quotation.
+    wrong = dict(rows['油需要'][3], quotes=['120 million barrels per day by 2050 in the CPS'])
+    assert tablecheck.support([D('120')], wrong, ENERGY_PAGE) == ('absent', '', [D('120')], False)
+    assert tablecheck.support([D('999')], {'quotes': [], 'units': ['TWh']}, ENERGY_PAGE) == ('absent', '', [D('999')], False)
+    # A quotation that stands on the page, and a figure of the row that is elsewhere on the page.
+    assert tablecheck.support([D('40')], rows['油需要'][3], ENERGY_PAGE) == ('ok', 'quote', [], False)
+    assert tablecheck.support([D('114')], rows['油需要'][3], '') == ('unknown', '', [], False)
+    # A cell under a header that says "原文" is a quotation without quotation marks; its figures are not the row's.
+    plain = tablecheck.cited_rows([ENERGY_HEADER, ['油需要', 'mb/d', 'CPS 2050', '114', 'p.3', 'rises to 114 million barrels per day by 2050']])
+    assert plain[0][1] == [D('114')] and plain[0][3]['quotes'] == ['rises to 114 million barrels per day by 2050']
+
+
+async def test_rows_with_japanese_headings_are_compared_by_quotation_and_unit(tmp_path):
+    engine, work, run, pm = await working(tmp_path, ONE, ENERGY)
+    try:
+        await saved(engine, run, pm, work, ENERGY_ROWS)
+        done = await engine.execute_tool(run, pm, 'finish_work', {'summary': '完成しました。'})
+        assert done.get('ok') is not False
+        assert ('ページ番号のある行 5 件を、この作業で読んだ PDF のそのページと照合しました: 一致 4 件（うち 4 件は、行の見出しではなく、'
+                '行の引用、または数値と単位で照合）、不一致 0 件、数値がそのページにあることだけ確認 1 件') in done['summary']
+        assert '見つかりません' not in done['summary'] and not [row for row in engine.events if row['kind'] == 'review']
+    finally:
+        await engine.close()
+    (tmp_path / 'second').mkdir()
+    engine, work, run, pm = await working(tmp_path / 'second', ONE, ENERGY)
+    try:
+        rows = [ENERGY_HEADER, ['油需要', 'mb/d', 'CPS 2050', '120', 'p.3', '「114 million barrels per day by 2050 in the CPS…」'],
+                ['ガス需要', 'bcm', 'CPS 2050', '5,600', 'p.2', '']]
+        await saved(engine, run, pm, work, rows)
+        back = await engine.execute_tool(run, pm, 'finish_work', {'summary': '完成しました。'})
+        assert back['ok'] is False and back['code'] == 'table_values_review'
+        assert '- summary.docx の表「油需要」: 120（p.3） → p.3 に 120 が見つかりません' in back['error']
+        assert '- summary.docx の表「ガス需要」: 5600（p.2） → p.2 に 5600 が見つかりません' in back['error']       # the wrong page
+        done = await engine.execute_tool(run, pm, 'finish_work', {'summary': '完成しました。'})
+        assert done.get('ok') is not False and 'そのページに数値が見つからない行 2 件' in done['summary']
+        assert '付けました' not in done['summary']                                    # nothing is written into the file for it
     finally:
         await engine.close()
