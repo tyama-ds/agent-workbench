@@ -423,6 +423,7 @@ def run_fetch_job(job, workspace, *, driver_factory=None, clock=time.monotonic, 
     looked at again, until the page or a download arrives, the window is closed, or that time is over.
     With ``follow`` a page that links to its full report on its own site (see main_pdf_link) is followed by
     that file, in the same window; what came of it is in ``linked`` ({kind, url, status, file, bytes}, or {}).
+    A link in ``skip`` (addresses of files the work already has, letter case aside) is not followed.
     Returns {kind: download|page|closed|timeout|too_large, url, status, content_type, title, html, truncated,
     file, bytes, check, linked, route}.
     """
@@ -435,6 +436,10 @@ def run_fetch_job(job, workspace, *, driver_factory=None, clock=time.monotonic, 
         raise ValueError('Invalid check words')
     words = [word.casefold() for word in words]
     via = validate_url(job['via']) if job.get('via') else ''
+    skip = job.get('skip', [])
+    if not isinstance(skip, list) or len(skip) > 20 or not all(isinstance(item, str) and 0 < len(item) <= 2000 for item in skip):
+        raise ValueError('Invalid list of addresses not to open')
+    skip = {item.casefold() for item in skip}
     through = job.get('through', '')
     if not isinstance(through, str) or len(through) > 300:
         raise ValueError('Invalid pattern for the page in between')
@@ -661,7 +666,7 @@ def run_fetch_job(job, workspace, *, driver_factory=None, clock=time.monotonic, 
                     link = main_pdf_link(driver.execute_script(_PDF_LINKS), result['url'])
                 except Exception:
                     link = ''
-                if link:
+                if link and link.casefold() not in skip:   # a file the work already has is not opened again
                     linked = {'kind': 'timeout', 'url': link, 'status': 0, 'content_type': '', 'title': '', 'file': '',
                               'bytes': 0, 'check': False}
                     began, before, came = clock(), here(), True

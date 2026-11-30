@@ -685,16 +685,24 @@ class PdfToolMixin:
         rows = list((run.get('_pdf_sources') or {}).items())[:10]
         if not rows:
             return ''
-        described = {'downloaded': 'この作業でダウンロード', 'folder': '読み取りフォルダーに既にあったファイル（この作業ではダウンロードしていません）'}
+        described = {'downloaded': 'この作業でダウンロード',
+                     'handed': '人が自分のブラウザーで保存して渡したファイル（アプリはダウンロードしていません）',
+                     'folder': '読み取りフォルダーに既にあったファイル（この作業ではダウンロードしていません）'}
         text = ('\n\n【アプリの確認】この作業で読んだ PDF:\n'
                 + '\n'.join(f'- {self.redact(source)[:300]} — {described[kind]}' for source, kind in rows))
-        if any(kind == 'downloaded' for _, kind in rows):
-            # Whether the downloaded PDF was kept in a folder is the application's knowledge, not the document's.
+        if any(kind in {'downloaded', 'handed'} for _, kind in rows):
+            # Whether the PDF was kept in a folder is the application's knowledge, not the document's.
             saved = list((run.get('_pdf_saved') or {}).values())[:5]
+            which = 'ダウンロードした PDF' if any(kind == 'downloaded' for _, kind in rows) else '人から受け取った PDF'
             text += ('\nフォルダーに保存した PDF: ' + '、'.join(self.redact(path)[:200] for path in saved) if saved else
-                     '\nダウンロードした PDF は、フォルダーには保存されていません（pdf_save の記録がありません）。'
+                     f'\n{which} は、フォルダーには保存されていません（pdf_save の記録がありません）。'
                      '成果物に「保存した」とあっても、PDF のファイルはありません。')
         return text
+
+    @staticmethod
+    def _pdf_origin(run, ident):
+        """How this work came by a PDF it holds: 'handed' when the human saved it and handed it over, else 'downloaded'."""
+        return 'handed' if (getattr(run.get('_web'), 'pdf_ids', None) or {}).get(ident, {}).get('handed_over') else 'downloaded'
 
     def _pdf_id(self, run, value):
         """The pdf_id this work knows that ``value`` means; an error that lists the usable ones otherwise.
@@ -747,7 +755,7 @@ class PdfToolMixin:
         # The file's hash is not an id: it is returned under a name that cannot be taken for one.
         result = {'pdf_id': args['pdf_id'], 'url': record['url'],
                   **{('content_sha256' if key == 'sha256' else key): value for key, value in result.items() if key != 'source'}}
-        run.setdefault('_pdf_sources', {})[record['url']] = 'downloaded'
+        run.setdefault('_pdf_sources', {})[record['url']] = self._pdf_origin(run, args['pdf_id'])
         if result.get('mode') != 'overview':
             run.setdefault('_pdf_read_ids', {})[args['pdf_id']] = record['url']  # pages or a search: this file was read
         self._pdf_note(run, record['url'], result)
@@ -807,9 +815,13 @@ class PdfToolMixin:
             # Real-machine case: the PDF was downloaded and saved with pdf_save in this work, then read by its
             # path, and the report said it "was not downloaded in this work". It is the downloaded file.
             ident, record = fetched
-            result['origin'] = (f"This file is the PDF this work downloaded from {record['url']} (the same content as "
-                                f'{ident}). Report it as downloaded in this work, with that address.')
-            run.setdefault('_pdf_sources', {})[record['url']] = 'downloaded'
+            origin = self._pdf_origin(run, ident)
+            result['origin'] = ((f"This file is the PDF the human saved from {record['url']} in their own browser and handed over "
+                                 f'in this work (the same content as {ident}). Report it so, with that address; the application '
+                                 'did not download it.') if origin == 'handed' else
+                                (f"This file is the PDF this work downloaded from {record['url']} (the same content as "
+                                 f'{ident}). Report it as downloaded in this work, with that address.'))
+            run.setdefault('_pdf_sources', {})[record['url']] = origin
             if result.get('mode') != 'overview':
                 run.setdefault('_pdf_read_ids', {})[ident] = record['url']
             return result

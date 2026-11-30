@@ -4,6 +4,28 @@ Historical PR handoff evidence, source/run/artifact links and exact snapshot pro
 are available in the [verification evidence index](evidence/README.md). The current PR
 overview keeps only the latest head’s checks; archived claims retain their original scope.
 
+## 0.1.1.dev95 — A file the human handed over stays out of the window, and is reported as such (2026-11-30)
+
+Real-machine check of dev94 (IMF World Economic Outlook, with the human's
+hand-over chosen): the issue's page was read in the visible window, the
+report's PDF (124 pages) was handed over from the card and read, the
+document and the slides were made, 26 of 26 quotations agreed, and after
+the reviewer's "fix" both files were saved again before the run was done.
+Two small things were left.
+
+- After the hand-over, the same address went to a browser window once
+  more (`WebDriverException: tab crashed`). A file the human handed over
+  is now given again before anything is asked of the site or of a window,
+  under whatever letter case its address is written. A window that reads
+  a page is told which report links it is not to go on to (`skip`), and
+  the page's result then says that the report is already there
+  (`linked_pdf`, with its `pdf_id`).
+- The final report listed that file as "この作業でダウンロード". It is now
+  "人が自分のブラウザーで保存して渡したファイル（アプリはダウンロードして
+  いません）": in the list of PDFs the work read, in the note on the
+  largest PDF that was not read, and in what an agent is told when it reads
+  the saved copy by its path.
+
 ## 0.1.1.dev94 — A refused PDF that the human saves and hands over (2026-11-27)
 
 Real-machine check: the report's own PDF of the IMF issue answers HTTP 403

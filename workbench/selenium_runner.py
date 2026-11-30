@@ -404,7 +404,7 @@ _FETCH_KINDS = {'download', 'page', 'closed', 'timeout', 'too_large'}
 
 
 def _execute_fetch(config, python_config, harness, url, wait_seconds, proxy_url, max_page_chars, max_download_bytes, cancel,
-                   person_seconds=0, check_words=(), via='', follow=False, through=''):
+                   person_seconds=0, check_words=(), via='', follow=False, through='', skip=()):
     if os.name != 'nt':
         raise HarnessError('Opening a browser window for a refused page currently requires Windows')
     try:
@@ -430,7 +430,8 @@ def _execute_fetch(config, python_config, harness, url, wait_seconds, proxy_url,
                    'proxy_url': proxy, 'url': url, 'wait_seconds': wait_seconds, 'max_page_chars': max_page_chars,
                    'max_download_bytes': max_download_bytes, 'person_seconds': person_seconds,
                    'check_words': [str(word)[:80] for word in list(check_words)[:60]], 'via': via,
-                   'follow': follow is True, 'through': through}
+                   'follow': follow is True, 'through': through,
+                   'skip': [str(item)[:2000] for item in list(skip)[:20] if item]}
             job_path, worker = workspace / 'job.json', workspace / 'worker.py'
             job_path.write_text(json.dumps(job, ensure_ascii=False), encoding='utf-8')
             worker.write_bytes(Path(__file__).with_name('selenium_worker.py').read_bytes())
@@ -491,7 +492,7 @@ def _execute_fetch(config, python_config, harness, url, wait_seconds, proxy_url,
 
 async def execute_fetch(config, python_config, harness, url, *, wait_seconds=60, proxy_url='', max_page_chars=1500000,
                         max_download_bytes=50 * 1024 * 1024, person_seconds=0, check_words=(), via='', follow=False,
-                        through=''):
+                        through='', skip=()):
     """Load one address once in a visible browser window; return what came, with a downloaded file's bytes in ``data``.
 
     With ``via`` (a page that leads to the address) that page is loaded first and the address then, in the
@@ -505,7 +506,7 @@ async def execute_fetch(config, python_config, harness, url, *, wait_seconds=60,
     cancel = threading.Event()
     task = asyncio.create_task(asyncio.to_thread(_execute_fetch, config, python_config, harness, url, wait_seconds,
                                                 proxy_url, max_page_chars, max_download_bytes, cancel,
-                                                person_seconds, tuple(check_words), via, follow, through))
+                                                person_seconds, tuple(check_words), via, follow, through, tuple(skip)))
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:

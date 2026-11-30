@@ -257,3 +257,101 @@ async def test_the_file_reaches_the_application_only_as_requests_of_its_own_page
         assert (await client.post(url, data=b'%PDF-1.7', headers={**instance, 'Content-Type': 'application/pdf'})).status == 415
         too_large = {**piece, 'data': 'A' * (1024 * 1024 + 16)}
         assert (await client.post(url, json=too_large, headers=instance)).status in {400, 413}       # one request is held to its size
+
+
+# --- after the hand-over: no window for that file, and the report says where it came from -------------
+
+async def test_a_file_the_human_handed_over_is_never_taken_to_a_browser_window(tmp_path, monkeypatch):
+    """Real-machine case: after the hand-over the same address went to a browser window once more, and the
+    window's tab crashed."""
+    from workbench import webtools
+    from test_browser_fetch import PAGE
+    seen, calls = [], []
+    pin(monkeypatch)
+    async with http_server(refusing(seen)) as port:
+        base = f'http://www.reports.example:{port}'
+        file = base + '/files/Text.pdf'
+
+        async def opener(url, max_download_bytes, person_seconds=0, check_words=(), via='', follow=False, through='', skip=()):
+            calls.append((url, tuple(skip)))
+            assert not url.lower().endswith('/files/text.pdf'), 'the handed-over file went to a window'
+            return {'kind': 'page', 'url': url, 'status': 200, 'content_type': 'text/html', 'title': 'October issue',
+                    'html': PAGE.replace('/files/weo.pdf', '/files/text.pdf'), 'truncated': False, 'file': '', 'bytes': 0,
+                    'check': False, 'data': None, 'linked': {}, 'route': 'address'}
+
+        tools = plain_tools(tmp_path)
+        tools.use_human_fetch()
+        tools.use_browser_fetch(opener)
+        monkeypatch.setattr(webtools, 'report_address', lambda url: file.lower() if '/issue' in url else '')
+        handed = await tools.human_saved(file, REPORT)
+        requests = len(seen)
+        # The same address, however it is written: the file, and nothing is asked of the site or of a window.
+        for written in (file, file.lower(), base + '/FILES/TEXT.PDF'):
+            again = await tools.execute('web_fetch', {'url': written})
+            assert again['pdf_id'] == handed['pdf_id'] and 'the human was not asked again' in again['fetched_note']
+        assert len(seen) == requests and calls == [] and tools.human_fetch_pending() == ''
+        # A page that links to it is read in a window: the window is told not to go on to that file, and the page says the file is there.
+        page = await tools.execute('web_fetch', {'url': base + '/issue'})
+        assert calls == [(base + '/issue', (file.lower(),))]
+        assert page['linked_pdf']['pdf_id'] == handed['pdf_id'] and 'handed over earlier in this work' in page['linked_pdf_note']
+        assert 'report_address' not in page
+        # The size-and-date question about it leads to the file as well, without a window.
+        asked = await tools.execute('web_fetch', {'url': file, 'headers_only': True})
+        assert asked['pdf_id'] == handed['pdf_id'] and len(calls) == 1
+        # In the list of PDFs of the work it is marked as handed over.
+        assert tools.pdf_ids[handed['pdf_id']]['handed_over'] is True
+
+
+def test_the_window_does_not_go_on_to_a_report_the_work_already_has(tmp_path):
+    from workbench import selenium_worker as worker
+    from test_browser_fetch import fetch_job, moves, run_fetch
+    page = 'https://www.imf.org/en/publications/weo/issues/2026/10/13/world-economic-outlook-october-2026'
+    full = 'https://www.imf.org/-/media/Files/Publications/WEO/2026/October/English/text.pdf'
+    links = [[full, 'Full Report']]
+    result, window, _ = run_fetch(tmp_path, {'links': links, 'files': {full: REPORT}}, url=page, follow=True, skip=[full.lower()])
+    assert result['kind'] == 'page' and result['linked'] == {} and moves(window) == [('get', page)]
+    # Another report on that page is still followed.
+    other = full.replace('October', 'April')
+    result, window, _ = run_fetch(tmp_path, {'links': [[other, 'Full Report']], 'files': {other: REPORT}}, url=page, follow=True, skip=[full.lower()])
+    assert result['linked']['kind'] == 'download' and moves(window) == [('get', page), ('follow', other)]
+    for bad in ('x', [5], ['a'] * 21, [''], ['x' * 2001]):
+        with pytest.raises(ValueError):
+            worker.run_fetch_job(fetch_job(skip=bad), tmp_path, driver_factory=lambda *_: pytest.fail('no window'))
+
+
+async def test_the_report_of_the_work_says_that_the_human_handed_the_file_over(tmp_path, monkeypatch):
+    """Real-machine case: the final report listed the file the human had handed over as "downloaded in this work"."""
+    seen = []
+    pin(monkeypatch)
+    engine, work = configured(tmp_path, None)
+    engine.settings.value['search']['enabled'] = True
+    engine.kick = lambda agent: None
+    long_report = make_pdf([f'Page {number}. Growth is 3.1 percent.' for number in range(1, 13)], title='WEO (test, 12 pages)')
+    try:
+        async with http_server(refusing(seen)) as port:
+            url = f'http://www.imf.example:{port}/files/text.pdf'
+            run, pm = await start(engine, max_workers=0, human_fetch=True, review=False, task='要約を summary.docx に保存して')
+            call = asyncio.create_task(engine.execute_tool(run, pm, 'web_fetch', {'url': url}))
+            asked = await waiting(pm)
+            for piece in pieces(long_report, 4096):
+                engine.approval_file(pm.id, {'approval_id': asked['id'], **piece})
+            fetched = await call
+            assert fetched['pages'] == 12
+            await engine.execute_tool(run, pm, 'docx_write', {'path': str(work / 'summary.docx'), 'expected_sha256': 'missing', 'paragraphs': ['要約']})
+            # Not one page was read: the notice and the footer name the file as handed over, not as downloaded.
+            assert 'The human handed over' in (engine._main_pdf_gate(run, pm) or '')
+            footer = engine._main_pdf_footer(run)
+            assert 'この作業で人から受け取った PDF のうち最もページ数の多い' in footer and 'ダウンロードした' not in footer
+            # Read: the list of PDFs of the work says where it came from.
+            await engine.execute_tool(run, pm, 'pdf_read', {'pdf_id': fetched['pdf_id'], 'first_page': 1, 'last_page': 12})
+            listed = engine._pdf_footer(run)
+            assert f'- {url} — 人が自分のブラウザーで保存して渡したファイル（アプリはダウンロードしていません）' in listed
+            assert 'この作業でダウンロード' not in listed and '人から受け取った PDF は、フォルダーには保存されていません' in listed
+            # Saved into the folder and read by its path: still the file the human handed over.
+            saved = await engine.execute_tool(run, pm, 'pdf_save', {'pdf_id': fetched['pdf_id'], 'path': str(work / 'text.pdf')})
+            by_path = await engine.execute_tool(run, pm, 'pdf_read', {'path': str(work / 'text.pdf'), 'first_page': 1, 'last_page': 1})
+            assert 'the human saved from' in by_path['origin'] and 'did not download it' in by_path['origin']
+            listed = engine._pdf_footer(run)
+            assert '人が自分のブラウザーで保存して渡したファイル' in listed and 'フォルダーに保存した PDF: ' in listed and saved
+    finally:
+        await engine.close()

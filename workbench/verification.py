@@ -723,7 +723,8 @@ class VerificationMixin:
             return None
         ident, record = found
         run['_main_pdf_gated'] = True
-        return (f"[application notice] This work downloaded {self.redact(record.get('url', ''))[:200]} ({record.get('pages')} "
+        came = 'The human handed over' if record.get('handed_over') else 'This work downloaded'
+        return (f"[application notice] {came} {self.redact(record.get('url', ''))[:200]} ({record.get('pages')} "
                 f'pages, pdf_id {ident}): the largest PDF of the work, and no page of it was read. The files were written '
                 'from other sources. Before finishing, check the files against it: pdf_search for the main figures and '
                 'statements, pdf_read for the pages; correct what the report says otherwise, and cite its pages. If your '
@@ -735,7 +736,8 @@ class VerificationMixin:
         if not found:
             return ''
         ident, record = found
-        return (f"\n\n【アプリの確認】この作業でダウンロードした PDF のうち最もページ数の多い {self.redact(record.get('url', ''))[:200]}"
+        came = '人から受け取った' if record.get('handed_over') else 'ダウンロードした'
+        return (f"\n\n【アプリの確認】この作業で{came} PDF のうち最もページ数の多い {self.redact(record.get('url', ''))[:200]}"
                 f"（{record.get('pages')} ページ）は、1 ページも読まれていません。成果物はこの PDF の内容で確かめられていません。")
 
     # --- "…in a table": does the document have one? ------------------------------
