@@ -391,6 +391,11 @@ def entry_page(url: str) -> tuple[str, str]:
 _SESSION_NAMES = {"jsessionid", "phpsessid", "sessionid", "session_id", "sid", "aspsessionid"}
 
 
+def _handed_key(url: str) -> str:
+    """One name for an address under which a file handed over by the human is kept: letter case and fragment aside."""
+    return urllib.parse.urldefrag(citable_url(url))[0].casefold() if url else ""
+
+
 def citable_url(url: str) -> str:
     """The address without what belongs to one visit: session ids and long state values in its query.
 
@@ -849,6 +854,13 @@ class WebTools:
             _url(args["url"])
             wants_pdf = self._pdf_library is not None
             facts = {}
+            if _handed_key(args["url"]) in self._human_results and not args.get("headers_only"):
+                # The human handed this file over earlier in this work: it is given again. Nothing is asked of the
+                # site, no window opens, and nobody is asked. Real-machine case: after the hand-over, the same
+                # address went to a browser window once more, and the window's tab crashed.
+                again = copy.deepcopy(self._human_results[_handed_key(args["url"])])
+                again["fetched_note"] += " (Handed over earlier in this work; the human was not asked again.)"
+                return again
             if args.get("headers_only"):
                 # What the server states about the file, without its content: to choose among several copies.
                 try:
@@ -878,11 +890,6 @@ class WebTools:
                 data, content_type, final_url = await (self._request(args["url"], pdf=(self._pdf_bytes, PDF_SECONDS), facts=facts)
                                                        if wants_pdf else self._request(args["url"]))
             except _HTTPStatusError as refused:
-                if args["url"] in self._human_results:
-                    # The human handed this file over earlier in this work: it is given again, and nobody is asked.
-                    again = copy.deepcopy(self._human_results[args["url"]])
-                    again["fetched_note"] += " (Handed over earlier in this work; the human was not asked again.)"
-                    return again
                 if (self._human_fetch and wants_pdf and refused.status in BROWSER_TRY_STATUSES
                         and _url(args["url"]).path.lower().endswith(".pdf")):
                     self._human_refused[args["url"]] = str(refused)
@@ -1065,7 +1072,8 @@ class WebTools:
         try:
             page = await self._browser_fetch(url, self._pdf_bytes or self.max_bytes, person_seconds, list(PERSON_CHECK_WORDS),
                                              **({"via": via or start} if via or start else {}), **({"through": between} if between else {}),
-                                             **({"follow": True} if self._pdf_library is not None else {}))
+                                             **({"follow": True} if self._pdf_library is not None else {}),
+                                             **({"skip": self._handed_links()} if self._human_results else {}))
         except ValueError as exc:
             text = str(exc)[:700]
             if text.startswith("The browser could not be started or did not finish"):
@@ -1174,6 +1182,16 @@ class WebTools:
         if result.get("pdf_links"):
             result["pdf_links_note"] += (" Where the site refuses one of them, the application opens it from this page in a "
                                          "browser window (the same session); that does not count as a new window.")
+        if "linked_pdf" not in result:
+            # A report the page links to that the human handed over earlier: it is there, and is not opened again.
+            held = next((self._human_results[_handed_key(row["url"])] for row in result.get("pdf_links", [])
+                         if _handed_key(row["url"]) in self._human_results), None)
+            held = held or self._human_results.get(_handed_key(report_address(final) or ""))
+            if held:
+                result["linked_pdf"] = {key: held[key] for key in ("pdf_id", "url", "pages", "title") if key in held}
+                result["linked_pdf_note"] = ("This page links to its full report, which the human saved in their own browser and "
+                                             "handed over earlier in this work: read it with pdf_read and this pdf_id. It need "
+                                             "not be fetched again, and no window was opened for it.")
         if "linked_pdf" not in result and report_address(final):
             # The page was read, and its report was not brought along: say where that report is.
             result["report_address"] = report_address(final)
@@ -1256,14 +1274,18 @@ class WebTools:
         if not self._human_fetch or self._pdf_library is None or len(self._human_asked) >= self.HUMAN_ASKS:
             return ""
         return next((url for url in reversed(list(self._human_refused))
-                     if url not in self._human_asked and url not in self._browser_results), "")
+                     if _handed_key(url) not in self._human_asked and url not in self._browser_results), "")
 
     def human_limit(self) -> int:
         """The largest file the human may hand over: the size limit for PDFs (the human's setting)."""
         return int(self._pdf_bytes or self.max_bytes)
 
     def human_declined(self, url: str, detail: str) -> None:
-        self._human_asked[url] = detail
+        self._human_asked[_handed_key(url)] = detail
+
+    def _handed_links(self) -> list:
+        """The addresses of the files the human handed over: a browser window does not go on to them by itself."""
+        return sorted(self._human_results)[:20]
 
     async def human_saved(self, url: str, data: bytes) -> dict:
         """The file the human saved from ``url`` in their own browser and handed over: taken in like a fetched PDF."""
@@ -1272,8 +1294,10 @@ class WebTools:
         result["fetched_note"] = ("The site refused the application. The human opened this address in their own browser, saved "
                                   "the PDF and handed that file over. The application did not check that the file is the one "
                                   "at this address: confirm from its title and first pages that it is the document you asked for.")
-        self._human_asked[url] = f"PDF handed over by the human, {result.get('pages')} pages"
-        self._human_results[url] = copy.deepcopy(result)
+        # For the report of the work: this file was not downloaded by the application.
+        self.pdf_ids[result["pdf_id"]]["handed_over"] = True
+        self._human_asked[_handed_key(url)] = f"PDF handed over by the human, {result.get('pages')} pages"
+        self._human_results[_handed_key(url)] = copy.deepcopy(result)
         return result
 
     def use_pdf_library(self, library, max_bytes: int) -> None:

@@ -906,7 +906,12 @@ the human turned it on (0.1.1.dev61; off by default).
   refuses "approve" for this kind: there is nothing to approve without a
   file.
 - `WebTools.human_saved` takes the file in through `_pdf_fetched` and keeps
-  the result (`_human_results`) for the address.
+  the result (`_human_results`) for the address, under `_handed_key`
+  (letter case and fragment aside), and marks the PDF's record
+  `handed_over`. `web_fetch` gives that result again before any request; a
+  window that reads a page gets those addresses as `skip` and does not
+  follow a report link to one of them. `PdfToolMixin._pdf_origin` turns
+  the mark into `handed` in `run['_pdf_sources']` for the report.
 
 ## The centre's tabs and the faces (0.1.1.dev90)
 
