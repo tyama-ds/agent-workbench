@@ -4,6 +4,74 @@ Historical PR handoff evidence, source/run/artifact links and exact snapshot pro
 are available in the [verification evidence index](evidence/README.md). The current PR
 overview keeps only the latest head’s checks; archived claims retain their original scope.
 
+## 0.1.1.dev94 — A refused PDF that the human saves and hands over (2026-11-27)
+
+Real-machine check: the report's own PDF of the IMF issue answers HTTP 403
+to the application and to a browser driven by WebDriver, on every try and
+also when it is come to by its pages. The human's ordinary browser opens
+it. "Do not break through with a library; where it can be seen normally,
+use a normal browser."
+
+- New, off by default, chosen per piece of work on the start screen
+  ("この作業で、取得できない PDF を自分で保存して渡すことを許可"; no setting
+  turns it on): when a site refuses `web_fetch` for an address that names
+  a PDF (HTTP 403 or 202), and the browser window, where allowed, fails as
+  well, the human is asked. The card shows the address as a link that
+  opens in a new tab of the human's own browser, a file field, and a
+  button that hands the chosen file over.
+- The application opens no browser and looks into no folder. The proposal
+  was to start the default browser and to watch the download folder for a
+  new PDF; with a link and a file the human chooses, neither is needed,
+  and no file the human did not choose can reach the model.
+- The file travels as ordinary requests of the page (pieces of 512 KB as
+  JSON; signed in, same origin, this start of the application, the usual
+  size of one request), up to the size limit for PDFs. It must be a PDF;
+  another file is refused and the request stays open. It is then taken in
+  like a fetched PDF (`pdf_id`), marked `fetched_with: "the human's own
+  browser"`, with the note that the application did not check that it is
+  the file at that address.
+- Where the address asked for was the page of an issue and the report's
+  own address was refused, the file is returned for that call with
+  `instead_of`, as when the window brought it.
+- Not handed over: the failure stands, the agent is told not to ask again
+  for that address, and it is not asked about again. Nobody answering in
+  15 minutes ends the asking for that piece of work. At most five files
+  are asked for in one piece of work. A file handed over is given again
+  when the address is asked for again.
+- Nothing is disguised and no check is solved: the human does what they
+  would do by hand, and the application takes the result.
+- Not verified here: a real browser and a real site. The link, the file
+  field and the pieces are tested with a test page and a local server.
+
+## 0.1.1.dev93 — Review findings left as they were are not "done"; a list keeps its introduction (2026-11-27)
+
+Real-machine check of dev92 (IEA and IMF World Economic/Energy Outlook
+requests): both the document and the slides were there in both runs. Two
+things were left.
+
+- The reviewer's verdict was "fix", no file was saved after its report,
+  and the run was "done" with that said in the last lines of the result.
+  The coordinator is still sent back once with the findings, and is now
+  told what follows if it finishes without saving anything again: the
+  result begins with "【アプリの確認】レビューの指摘が未対応です", the run
+  ends as `incomplete` and not `done` (status reason `review_unaddressed`,
+  shown as "未完了（レビューの指摘が未対応）" in the list, the header and
+  saved history), the summary of what was handed in says "要修正（指摘が
+  未対応のまま終了しました）", and the event list says it once. Whether a
+  finding is right is for the human to judge; the coordinator may still
+  say in its result why one is mistaken. A verdict without the "VERDICT:"
+  line is treated as before.
+- `output_names` returned nothing for a request whose list of files came
+  one sentence after the sentence that introduced it ("…次の2つを作成して
+  提出してください。ダウンロードした PDF も同じフォルダーに保存してください。"
+  and then the numbered list). Every sentence of prose reset the
+  introduction. It now holds until its list has come: up to three
+  sentences in between do not end it, unless one of them introduces a
+  list of its own ("以下のファイルを読んで…", a line ending in a colon).
+  That request is a test, with the user's folder name replaced.
+- Not changed: the report's own PDF of the IMF issue is refused (HTTP 403)
+  to a browser driven by WebDriver also when it is come to by its pages.
+
 ## 0.1.1.dev92 — Copilot is given the rules first, and only this application's rules (2026-11-25)
 
 "When the bridge is used from here, the tools are explained first, and the

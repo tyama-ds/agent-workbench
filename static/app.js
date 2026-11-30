@@ -786,6 +786,7 @@ function renderProfileChoices(preserveDraft=false,preferDefault=false) {
   if($('browserOperationChoice'))$('browserOperationChoice').hidden=!(ui.config?.selenium?.browser_executable&&ui.config?.selenium?.driver_executable);
   if(!ui.browserOperationTouched&&$('browserOperationAllow'))$('browserOperationAllow').checked=ui.config?.selenium?.enabled===true;
   if($('browserFetchChoice'))$('browserFetchChoice').hidden=ui.config?.search?.enabled!==true;
+  if($('humanFetchChoice'))$('humanFetchChoice').hidden=ui.config?.search?.enabled!==true;
   if(!ui.browserFetchTouched&&$('browserFetchAllow'))$('browserFetchAllow').checked=ui.config?.search?.browser_fetch===true;
   let previous=$('pmProfile').value,checked=new Set([...$('workerProfiles').querySelectorAll('input:checked')].map(input=>input.value));
   const profiles=availableProfiles();
@@ -853,6 +854,8 @@ function runPayload() {
   // The review before completion is on unless the human unticks it for this piece of work.
   if($('reviewAllow')&&$('reviewAllow').checked!==true)payload.review=false;
   if($('screenViewAllow')?.checked===true)payload.screen_view=true;
+  // Off unless ticked for this piece of work; no setting turns it on.
+  if(ui.config?.search?.enabled===true&&$('humanFetchAllow')?.checked===true)payload.human_fetch=true;
   // Agents speak like the faces the screen gives them unless the human unticks it for this piece of work.
   if($('personaAllow')&&$('personaAllow').checked!==true)payload.persona=false;
   if(ui.config?.python?.executable&&$('pythonAllow')){
@@ -2311,8 +2314,10 @@ function renderRunList() {
   if(!ui.state.runs.length){$('runList').appendChild(element('p','sidebar-empty','ここにチームの作業が並びます'));return;}
   [...ui.state.runs].reverse().forEach(run=>{const button=element('button','run-link'+(run.id===ui.selectedRun?' selected':'')+(archivedRun(run)?' archived':''));button.type='button';button.dataset.focusKey=`run:${run.id}`;button.append(element('span','run-link-title',String(run.task||'作業').split('\n')[0]),element('span','run-link-meta',`${stateLabel(run)} · ${localTime(run.created_at)} · ${shortRunId(run)}${counts.get(run.id)?` · 質問 ${counts.get(run.id)}件`:''}${approvals.get(run.id)?` · 承認待ち ${approvals.get(run.id)}件`:''}${inputs.get(run.id)?` · 入力 ${inputs.get(run.id)}人`:''}`));button.addEventListener('click',()=>selectRun(run.id));$('runList').appendChild(button);});
 }
-const REASON_LABELS = {approval:'承認待ち',peer_message:'チーム連絡待ち',human_input:'回答待ち',teammates:'作業者待ち',teammate_error:'作業者エラー',delegation_incomplete:'委任手順が未完了',dependency_wait:'前工程の承認待ち',dependency_stale:'前工程変更・PM再依頼待ち',unit_stale:'単位内の成果が失効・親の再依頼待ち',collaboration_limit:'連携上限',needs_attention:'要確認',error:'エラー'};
-function stateLabel(item) { const human=item?.stop_reason==='human_stop'?'人が停止':'';return archivedRun(item)||archivedAgent(item)?`保存履歴 · ${human||statusLabel(displayStatus(item))}`:human||(item?.status==='error'&&item?.stop_reason==='provider_output_limit'?'モデル出力上限':item?.status_reason==='dependency_stale'&&agentHierarchy(item)?.depth>=2?'前工程変更・直属親の再依頼待ち':REASON_LABELS[item?.status_reason]||statusLabel(item?.status)); }
+const REASON_LABELS = {approval:'承認待ち',peer_message:'チーム連絡待ち',human_input:'回答待ち',teammates:'作業者待ち',teammate_error:'作業者エラー',delegation_incomplete:'委任手順が未完了',dependency_wait:'前工程の承認待ち',dependency_stale:'前工程変更・PM再依頼待ち',unit_stale:'単位内の成果が失効・親の再依頼待ち',collaboration_limit:'連携上限',needs_attention:'要確認',error:'エラー',review_unaddressed:'未完了（レビューの指摘が未対応）'};
+// A saved work that ended with the reviewer's findings left as they were, and with every requested file there.
+function reviewLeftOpen(item) { return item?.status==='incomplete'&&item?.deliverables?.unaddressed===true&&!(Array.isArray(item?.output_check?.missing)&&item.output_check.missing.length); }
+function stateLabel(item) { const human=item?.stop_reason==='human_stop'?'人が停止':'';return archivedRun(item)||archivedAgent(item)?`保存履歴 · ${human||(reviewLeftOpen(item)?REASON_LABELS.review_unaddressed:statusLabel(displayStatus(item)))}`:human||(item?.status==='error'&&item?.stop_reason==='provider_output_limit'?'モデル出力上限':item?.status_reason==='dependency_stale'&&agentHierarchy(item)?.depth>=2?'前工程変更・直属親の再依頼待ち':REASON_LABELS[item?.status_reason]||statusLabel(item?.status)); }
 function badge(status,reason,agent=null) { return element('span','status-badge '+(Object.hasOwn(STATUS_LABELS,status)?status:''),agent?stateLabel(agent):REASON_LABELS[reason]||statusLabel(status)); }
 // Crew state vocabulary: icon + label + motion, never color alone. The label stays stateLabel().
 const CREW_STATES={working:{glyph:'▶',label:'作業中'},human:{glyph:'⏎',label:'回答待ち'},queued:{glyph:'⋯',label:'順番待ち'},waiting:{glyph:'Ⅱ',label:'待機'},
@@ -2548,7 +2553,7 @@ async function stopSelectedAgent() {
 // Phase 7: tool-call approval, the team memo and its proposals, and history search.
 // Every model/state string below is untrusted and is placed with textContent only.
 const APPROVAL_MODE_LABELS={ask:'毎回確認',always_allow:'常に許可'};
-const APPROVAL_TOOL_LABELS={python_execute:'Python の実行',run_tests:'テストの実行',selenium_browse:'ブラウザ操作',search_human_check:'検索の「人による確認」（ブラウザーで操作が必要）',fetch_human_check:'ページ取得の「人による確認」',screen_view:'画面の閲覧（1 枚撮って、モデルに送る）'};
+const APPROVAL_TOOL_LABELS={python_execute:'Python の実行',run_tests:'テストの実行',selenium_browse:'ブラウザ操作',search_human_check:'検索の「人による確認」（ブラウザーで操作が必要）',fetch_human_check:'ページ取得の「人による確認」',human_fetch:'取得できない PDF を、自分のブラウザーで保存して渡す',screen_view:'画面の閲覧（1 枚撮って、モデルに送る）'};
 const TEST_CHECK_LABELS={passed:'成功',failed:'失敗あり',missing:'未実行'};
 function searchUseLabel(use){
   const count=key=>Number.isSafeInteger(use?.[key])&&use[key]>0?use[key]:0;
@@ -2602,6 +2607,38 @@ function renderApproval(agent) {
   setVisibleText($('approvalSummary'),approval?String(approval.summary??''):'');
   const run=agent&&ui.state.runs.find(item=>item.id===agent.run_id),blocked=!approval||Boolean(ui.approvalOperation)||['stopping','stopped'].includes(run?.status);
   $('approveAction').disabled=blocked;$('rejectAction').disabled=blocked;
+  // A request for a file: the human opens the link themselves, saves the PDF and hands it over. There is nothing to
+  // approve without a file, so that button is not offered.
+  const wantsFile=Boolean(approval)&&approval.tool==='human_fetch',link=wantsFile&&/^https?:\/\//i.test(String(approval.link||''))?String(approval.link):'';
+  $('approvalFile').hidden=!wantsFile;$('approveAction').hidden=wantsFile;
+  $('approvalLink').setAttribute('href',link||'about:blank');   // shown only with an address to open
+  $('approvalLink').hidden=!link;
+  if(!wantsFile||ui.approvalFileContext!==key){ui.approvalFileContext=wantsFile?key:'';$('approvalFileInput').value='';}
+  $('approvalFileInput').disabled=blocked||!wantsFile;
+  $('approvalFileSend').disabled=blocked||!wantsFile||!($('approvalFileInput').files&&$('approvalFileInput').files.length);
+}
+// The file goes to the application in pieces, each an ordinary request of this page (same size limit as any other).
+const APPROVAL_FILE_PIECE=512*1024;
+function base64Of(bytes) { let text='';for(let index=0;index<bytes.length;index+=32768)text+=String.fromCharCode.apply(null,bytes.subarray(index,index+32768));return btoa(text); }
+async function sendApprovalFile() {
+  const agent=getAgent(),approval=pendingApproval(agent),file=$('approvalFileInput').files&&$('approvalFileInput').files[0];
+  if(!approval||approval.tool!=='human_fetch'||!file||ui.approvalOperation)return;
+  const limit=Number.isSafeInteger(approval.upload_limit)?approval.upload_limit:0,name=agent.name||agent.id;
+  if(!file.size||(limit&&file.size>limit)){inlineStatus($('approvalStatus'),file.size?`ファイルが大きすぎます（上限 ${Math.floor(limit/1048576)} MB）。`:'空のファイルです。',true);return;}
+  notice('');const action={noticeGeneration:ui.noticeGeneration,key:ui.approvalContext};ui.approvalOperation=action;renderApproval(agent);
+  try{
+    for(let offset=0;offset<file.size;offset+=APPROVAL_FILE_PIECE){
+      if(ui.approvalContext===action.key)inlineStatus($('approvalStatus'),`渡しています… ${Math.floor(offset*100/file.size)}%`);
+      const piece=new Uint8Array(await file.slice(offset,offset+APPROVAL_FILE_PIECE).arrayBuffer());
+      await api(`/api/agents/${encodeURIComponent(agent.id)}/approval-file`,{method:'POST',body:{approval_id:approval.id,offset,total:file.size,data:base64Of(piece)}});
+    }
+    actionNotice(action,`${name} に、保存した PDF を渡しました。`);
+    if(ui.approvalContext===action.key)inlineStatus($('approvalStatus'),'');
+    await pollState(true);
+  }catch(error){
+    if(ui.approvalContext===action.key)inlineStatus($('approvalStatus'),`渡せませんでした: ${errorText(error)}`,true);
+    else actionNotice(action,`${name} へのファイルの受け渡し: ${errorText(error)}`,true);
+  }finally{if(ui.approvalOperation===action)ui.approvalOperation=null;renderApproval(getAgent());}
 }
 async function decideApproval(decision) {
   const agent=getAgent(),approval=pendingApproval(agent);
@@ -3048,13 +3085,13 @@ function mailLifecycleLabel(row) {
 }
 // For the human, in one place: the files that were asked for, the files that were saved (where, and by whom),
 // how the review stands, and the tests. The same facts stand in sentences at the end of the coordinator's result.
-const REVIEW_STATE_LABELS={waiting:'確認中（レビュー担当が保存済みのファイルを読んでいます）',pass:'合格',fix:'要修正（指摘あり）',unclear:'判定の記載なし',skipped:'行われませんでした'};
+const REVIEW_STATE_LABELS={waiting:'確認中（レビュー担当が保存済みのファイルを読んでいます）',pass:'合格',fix:'要修正（指摘あり）',unaddressed:'要修正（指摘が未対応のまま終了しました）',unclear:'判定の記載なし',skipped:'行われませんでした'};
 function renderDeliverables(run) {
   const panel=$('deliverablesPanel');if(!panel)return;
   const text=value=>typeof value==='string'?value:'',list=value=>Array.isArray(value)?value:[];
   const expected=list(run?.output_check?.expected).filter(name=>typeof name==='string').slice(0,12),missing=new Set(list(run?.output_check?.missing));
   const files=list(run?.deliverables?.files).filter(file=>file&&typeof file==='object'&&text(file.name)).slice(-24);
-  const review=Object.hasOwn(REVIEW_STATE_LABELS,run?.deliverables?.review)?run.deliverables.review:'',resaved=list(run?.deliverables?.resaved).filter(name=>typeof name==='string').slice(0,12);
+  const reviewed=Object.hasOwn(REVIEW_STATE_LABELS,run?.deliverables?.review)?run.deliverables.review:'',review=reviewed==='fix'&&run.deliverables.unaddressed===true?'unaddressed':reviewed,resaved=list(run?.deliverables?.resaved).filter(name=>typeof name==='string').slice(0,12);
   const tests=testCheckLabel(run?.test_check);
   const signature=run?JSON.stringify([run.id,expected,[...missing],files,review,resaved,tests]):'';
   panel.hidden=!run||!(expected.length||files.length||review||tests);
@@ -3263,6 +3300,7 @@ async function initialize() {
   $('settingsForm').addEventListener('change',event=>{if(event.target.dataset.memo==='true')return;if(event.target.type!=='password'&&event.target.dataset.credential!=='true'&&event.target.id!=='settingsImportFile')markSettingsDirty();});
   $('saveMemo').addEventListener('click',saveMemo);
   $('approveAction').addEventListener('click',()=>decideApproval('approve'));$('rejectAction').addEventListener('click',()=>decideApproval('reject'));
+  $('approvalFileInput').addEventListener('change',()=>renderApproval(getAgent()));$('approvalFileSend').addEventListener('click',()=>void sendApprovalFile());
   $('approvalQueue').addEventListener('click',openNextApproval);
   $('memoProposalNotice').addEventListener('click',openMemoProposals);$('closeMemoProposals').addEventListener('click',()=>$('memoProposalDialog').close());
   $('historySearchForm').addEventListener('submit',searchHistory);
