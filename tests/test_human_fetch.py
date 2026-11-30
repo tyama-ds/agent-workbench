@@ -394,3 +394,96 @@ async def test_what_the_window_did_is_recorded_before_the_human_is_asked(tmp_pat
             assert windows == [url] and len([row for row in engine.events if row['kind'] == 'browser_fetch']) == 2
     finally:
         await engine.close()
+
+
+async def test_a_refused_page_is_one_to_ask_for_only_while_the_work_about_a_pdf_has_none(tmp_path, monkeypatch):
+    seen = []
+    pin(monkeypatch)
+    async with http_server(refusing(seen)) as port:
+        base = f'http://www.iea.example:{port}'
+        tools = plain_tools(tmp_path)
+        tools.use_human_fetch()
+        for path in ('/reports/outlook', '/missing'):
+            with pytest.raises(WebToolError):
+                await tools.execute('web_fetch', {'url': base + path})
+        # A work that is not about a PDF asks nobody for a page; one that is asks for the refused page.
+        assert tools.human_fetch_pending() == '' and tools.human_fetch_pending(pages=True) == base + '/reports/outlook'
+        assert tools.human_fetch_is_page(base + '/reports/outlook') and not tools.human_fetch_is_page(base + '/files/a.pdf')
+        # A refused address of the file itself comes first.
+        with pytest.raises(WebToolError):
+            await tools.execute('web_fetch', {'url': base + '/files/a.pdf'})
+        assert tools.human_fetch_pending(pages=True) == base + '/files/a.pdf'
+        tools.human_declined(base + '/files/a.pdf', 'not handed over')
+        assert tools.human_fetch_pending(pages=True) == base + '/reports/outlook'
+        # The file the human saved from the page: said to be from that page, and given again for the page.
+        result = await tools.human_saved(base + '/reports/outlook', REPORT)
+        assert result['pages'] == 2 and 'saved the report\'s PDF from it' in result['fetched_note'] and 'not the page' in result['fetched_note']
+        again = await tools.execute('web_fetch', {'url': base + '/reports/outlook'})
+        assert again['pdf_id'] == result['pdf_id']
+        # The work has a PDF now: no further page is asked about.
+        with pytest.raises(WebToolError):
+            await tools.execute('web_fetch', {'url': base + '/reports/another'})
+        assert tools.human_fetch_pending(pages=True) == ''
+        # Without a PDF: at most HUMAN_PAGE_ASKS pages in one work.
+        tools = plain_tools(tmp_path)
+        tools.use_human_fetch()
+        for index in range(tools.HUMAN_PAGE_ASKS + 1):
+            with pytest.raises(WebToolError):
+                await tools.execute('web_fetch', {'url': base + f'/reports/{index}'})
+            if index < tools.HUMAN_PAGE_ASKS:
+                assert tools.human_fetch_pending(pages=True) == base + f'/reports/{index}'
+                tools.human_declined(base + f'/reports/{index}', 'not handed over')
+        assert tools.human_fetch_pending(pages=True) == ''
+
+
+async def test_the_human_is_asked_to_save_the_report_from_a_refused_page(tmp_path, monkeypatch):
+    """Real-machine case: the publisher's file address was gone (HTTP 404) and the report's page answered HTTP 403.
+    No card appeared; the coordinator asked the human twice in words to put the PDF into a folder."""
+    seen = []
+    pin(monkeypatch)
+    engine, work = configured(tmp_path, None)
+    engine.settings.value['search']['enabled'] = True
+    engine.kick = lambda agent: None
+    try:
+        async with http_server(refusing(seen)) as port:
+            page = f'http://www.iea.example:{port}/reports/world-energy-outlook'
+            # A work that does not speak of a PDF: the refused page stands as it is.
+            run, pm = await start(engine, max_workers=0, human_fetch=True)
+            with pytest.raises(ValueError, match=r'HTTP 403 \(access refused\)$'):
+                await engine.execute_tool(run, pm, 'web_fetch', {'url': page})
+            assert pm.approval is None
+            await engine.stop_run(run['id'])
+            run, pm = await start(engine, max_workers=0, human_fetch=True,
+                                  task='Read the World Energy Outlook PDF and write summary.docx')
+            assert 'do not ask the human to put a PDF into a folder' in engine._policy(run, pm)
+            with pytest.raises(ValueError, match='HTTP 404'):
+                await engine.execute_tool(run, pm, 'web_fetch', {'url': f'http://www.iea.example:{port}/missing'})
+            assert pm.approval is None                    # nothing was refused yet: nobody is asked
+            call = asyncio.create_task(engine.execute_tool(run, pm, 'web_fetch', {'url': page}))
+            asked = await waiting(pm)
+            assert asked['tool'] == 'human_fetch' and asked['link'] == page
+            assert asked['summary'].startswith('このページを自分のブラウザーで開き、報告書の PDF を保存して渡してください。')
+            assert page in asked['summary'] and 'フォルダーも探しません' in asked['summary']
+            for piece in pieces(REPORT, 400):
+                engine.approval_file(pm.id, {'approval_id': asked['id'], **piece})
+            result = await call
+            assert result['pages'] == 2 and result['fetched_with'] == "the human's own browser" and result['content_type'] == 'application/pdf'
+            assert 'this is that PDF, not the page' in result['fetched_note']
+            events = [row['text'] for row in engine.events if row['kind'] == 'browser_fetch' and row['run_id'] == run['id']]
+            assert len(events) == 1 and '拒否されたページから人が保存' in events[0] and page in events[0]
+            # The page again: the PDF again. Another refused page: the work has its PDF, nobody is asked.
+            assert (await engine.execute_tool(run, pm, 'web_fetch', {'url': page}))['pdf_id'] == result['pdf_id']
+            with pytest.raises(ValueError, match=r'HTTP 403 \(access refused\)$'):
+                await engine.execute_tool(run, pm, 'web_fetch', {'url': f'http://www.iea.example:{port}/reports/other'})
+            assert pm.approval is None
+            # Not handed over: the agent is told not to ask for it in words either.
+            await engine.stop_run(run['id'])
+            run, pm = await start(engine, max_workers=0, human_fetch=True, task='報告書のPDFを読んで要約してください')
+            call = asyncio.create_task(engine.execute_tool(run, pm, 'web_fetch', {'url': page}))
+            asked = await waiting(pm)
+            engine.resolve_approval(pm.id, {'approval_id': asked['id'], 'decision': 'reject'})
+            with pytest.raises(ValueError) as refused:
+                await call
+            assert 'このページを自分のブラウザーで開いて' in str(refused.value) and 'フォルダーに置くよう頼むこともしないでください' in str(refused.value)
+    finally:
+        await engine.close()

@@ -819,6 +819,142 @@ class VerificationMixin:
         return ('\n\n【アプリの確認】依頼文は数値を表にするよう求めていますが、次の文書に表はありません: '
                 + '、'.join(self.redact(path) for path in missing[:5]) + '。')
 
+    # --- the figures of a table row that names a page: do they stand on that page? ----------
+    # Real-machine case: a table gave "米国 2.0 / 2.1 (p.26)" where page 26 reads "United States 2.3 2.3 2.3".
+    # The page was right and every quotation agreed; nothing looked at the cells. See tablecheck.
+
+    async def _table_values_verify(self, run):
+        """Look the cited rows of the saved documents and slides up in the PDFs this work read."""
+        from . import tablecheck
+        saved = [(name, path) for name, path in (run.get('_saved_paths') or {}).items() if name.endswith(('.docx', '.pptx'))]
+        files = [('id', ident) for ident in (run.get('_pdf_read_ids') or {})][-2:] + \
+                [('path', path) for path in (run.get('_pdf_read_paths') or {})][-2:]
+        writes = run.get('_output_writes') or {}
+        signature = (tuple((name, (writes.get(name) or {}).get('sha256')) for name, _ in saved), tuple(files))
+        if not saved or run.get('_table_value_signature') == signature:
+            return
+        run['_table_value_signature'], results, tables_by_file = signature, [], {}
+        pages = {}
+
+        async def page_text(kind, name, number):
+            key = (kind, name, number)
+            if key not in pages:
+                try:
+                    data = ((await asyncio.to_thread(self.pdf_library.get, name))[0] if kind == 'id' else
+                            await asyncio.to_thread(run['_harness'].read_bytes, name, run['_config']['limits']['max_pdf_bytes']))
+                    read = await self.pdf_library.read(data, {'first_page': number, 'last_page': number}, source=str(name))
+                    pages[key] = '\n'.join(row.get('text', '') for row in read.get('content') or [])
+                except Exception:  # noqa: BLE001 - a page that cannot be read is no finding
+                    pages[key] = None
+            return pages[key]
+
+        for name, path in saved:
+            try:
+                data = await asyncio.to_thread(run['_harness'].read_bytes, path)
+                tables = await asyncio.to_thread(tablecheck.tables_of, data, PureWindowsPath(name).suffix.lower())
+            except Exception:  # noqa: BLE001 - a file that cannot be looked at is not judged
+                continue
+            tables_by_file[PureWindowsPath(str(path)).name] = tables
+            for table in tables:
+                for label, values, page in tablecheck.cited_rows(table):
+                    if len(results) >= tablecheck.MAX_ROWS or not files:
+                        break
+                    status, heading, found = 'unknown', '', []
+                    for kind, pdf in files:
+                        text = await page_text(kind, pdf, page)
+                        if not text:
+                            continue
+                        verdict = tablecheck.compare(label, values, text)
+                        if verdict[0] == 'ok' or status == 'unknown':
+                            status, heading, found = verdict
+                        if status == 'ok':
+                            break
+                    results.append({'path': path, 'label': label, 'page': page, 'stated': tablecheck.show(values),
+                                    'status': status, 'heading': heading, 'pdf': tablecheck.show(found), '_pdf': found})
+        run['_table_value_results'] = results
+        # The same heading with other figures in two of the files (the document and the slides).
+        run['_table_differences'] = [
+            {'label': label, 'files': [(name, tablecheck.show(values)) for name, values in rows]}
+            for label, rows in tablecheck.differing(tables_by_file)[:12]]
+
+    @staticmethod
+    def _table_value_lines(rows, limit):
+        return [f"- {PureWindowsPath(row['path']).name} の表「{row['label']}」: {row['stated']}（p.{row['page']}）"
+                f" → PDF の p.{row['page']} では {row['heading']} {row['pdf']}" for row in rows[:limit]]
+
+    @staticmethod
+    def _table_difference_lines(rows, limit):
+        return ['- 「' + row['label'] + '」: ' + ' ／ '.join(f'{name} は {values}' for name, values in row['files'])
+                for row in rows[:limit]]
+
+    def _table_values_gate(self, run, agent):
+        """Once per run: send the root PM back with the rows whose figures the cited page does not bear out."""
+        if agent.parent_id is not None or run.get('_table_values_gated') or self._others_active(run, agent):
+            return None
+        wrong = [row for row in run.get('_table_value_results') or [] if row['status'] == 'mismatch']
+        differ = run.get('_table_differences') or []
+        if not wrong and not differ:
+            return None
+        run['_table_values_gated'] = True
+        self.event(run['id'], agent.id, 'review', f'表の数値の照合: PDF と一致しない行 {len(wrong)} 件、ファイル間で食い違う項目 '
+                   f'{len(differ)} 件があるため、PM に差し戻しました（1 回）')
+        return ('[application notice] The application looked up the figures in the tables of your files.'
+                + (' These rows name a page, and on that page of the PDF the line with the same heading has other figures:\n'
+                   + '\n'.join(self.redact(line) for line in self._table_value_lines(wrong, 20)) if wrong else '')
+                + ('\nThese headings have different figures in two of your files (if the two tables show different measures, say so in your result):\n'
+                   + '\n'.join(self.redact(line) for line in self._table_difference_lines(differ, 12)) if differ else '')
+                + '\nDo not finish yet. Open each page with pdf_read and correct the cells to what the PDF\'s line says (mind '
+                  'which column is which year); make the files agree with the PDF, never one file with a wrong figure of '
+                  'another. Save the corrected files, then finish. Do not save notes about the corrections as files. A row '
+                  'that still does not agree with its page after that is marked in the file by the application.')
+
+    async def _table_values_mark(self, run, agent):
+        """After the one send-back: mark in the file each row that still does not agree with the page it names."""
+        from . import tablecheck
+        if agent.parent_id is not None or not run.get('_table_values_gated') or run.get('_table_values_marked') is not None:
+            return
+        wrong = {}
+        for row in run.get('_table_value_results') or []:
+            if row['status'] == 'mismatch':
+                wrong.setdefault(row['path'], []).append((row['label'], row['page'], row['_pdf']))
+        marked = []
+        for path, items in wrong.items():
+            try:
+                async with self.lock:
+                    data = await asyncio.to_thread(run['_harness'].read_bytes, path)
+                    changed = await asyncio.to_thread(tablecheck.mark, data, PureWindowsPath(path).suffix.lower(), items)
+                    result = (await asyncio.to_thread(run['_harness'].write_bytes, path, changed, hashlib.sha256(data).hexdigest())
+                              if changed else None)
+            except Exception:  # noqa: BLE001 - a mark that cannot be written leaves the file as the coordinator saved it
+                continue
+            if result:
+                self.record_receipt(agent, 'table_value_mark', result)
+                marked.append(path)
+        run['_table_values_marked'] = marked
+
+    def _table_values_footer(self, run):
+        rows = run.get('_table_value_results') or []
+        differ = run.get('_table_differences') or []
+        if not rows and not differ:
+            return ''
+        text = ''
+        if rows:
+            wrong = [row for row in rows if row['status'] == 'mismatch']
+            unknown = sum(row['status'] == 'unknown' for row in rows)
+            text = (f'\n\n【アプリの確認】表のうちページ番号のある行 {len(rows)} 件を、この作業で読んだ PDF のそのページと照合しました: '
+                    f'一致 {sum(row["status"] == "ok" for row in rows)} 件、不一致 {len(wrong)} 件'
+                    + (f'、照合できず {unknown} 件（見出しがそのページに見つからない行）' if unknown else '') + '。')
+            if wrong:
+                marked = run.get('_table_values_marked') or []
+                text += ('\n次の行の数値は、PDF のそのページと一致しません。'
+                         + ('アプリが次のファイルの該当行に「（PDF 値と不一致: …）」を付けました: '
+                            + '、'.join(self.redact(path) for path in marked[:5]) + '。' if marked else '') + '\n'
+                         + '\n'.join(self.redact(line) for line in self._table_value_lines(wrong, 10)))
+        if differ:
+            text += ('\n\n【アプリの確認】同じ見出しの行の数値が、ファイルの間で異なります（別の指標の表であれば問題ありません）:\n'
+                     + '\n'.join(self.redact(line) for line in self._table_difference_lines(differ, 10)))
+        return text
+
     # --- "p. 119 「…」": is the quotation on that page? ---------------------------
     # Real-machine case: of nine cited passages seven stood on the page given; "5,600 bcm by 2050 (p.119)" stood
     # on pages 151 and 161, and one figure was not in the PDF at all. The application has the PDF and the
@@ -1417,6 +1553,34 @@ class VerificationMixin:
                 + ('\nこの作業で取得できなかった PDF: ' + '、'.join(failed)
                    + '。PDF の内容をもとに作るよう依頼された成果物は、この PDF が無いと作れません。' if failed else ''))
 
+    UNREQUESTED_FILES = 12  # named in the result; the rest is counted
+
+    def _unrequested_files(self, run):
+        """Files this work saved beside its deliverables under names the request does not give.
+
+        Real-machine case: beside the document and the slides, the folder held "…_fixnote.txt" and
+        "…_slides_fixed.txt": notes of one agent to another, which told to change right figures of the slides
+        to wrong ones. Only where the request names its files; a PDF saved as downloaded is not counted.
+        """
+        expected, paths = run.get('_expected_outputs') or {}, run.get('_saved_paths') or {}
+        if not expected:
+            return []
+        copies = {PureWindowsPath(str(path)).name.casefold() for path in (run.get('_pdf_saved') or {}).values()}
+        folders = {str(PureWindowsPath(str(paths[key])).parent).casefold() for key in expected if key in paths}
+        return [PureWindowsPath(str(path)).name for name, path in paths.items()
+                if name not in expected and name not in copies
+                and (not folders or str(PureWindowsPath(str(path)).parent).casefold() in folders)]
+
+    def _unrequested_footer(self, run):
+        names = self._unrequested_files(run)
+        if not names:
+            return ''
+        more = len(names) - self.UNREQUESTED_FILES
+        return ('\n\n【アプリの確認】依頼外のファイル: 依頼文に名前のないファイルが、成果物と同じフォルダーに '
+                f'{len(names)} 件保存されています: ' + '、'.join(self.redact(name) for name in names[:self.UNREQUESTED_FILES])
+                + (f' ほか {more} 件' if more > 0 else '')
+                + '。作業メモなどの場合、内容が成果物と食い違うことがあります（アプリは内容を確認していません）。不要であれば削除してください。')
+
     def _completion_notice(self, run, agent):
         """(code, text) sending the root PM back before it finishes, or None."""
         text = self._outputs_gate(run, agent)
@@ -1440,5 +1604,8 @@ class VerificationMixin:
         text = self._quotes_gate(run, agent)
         if text:
             return 'quotations_review', text
+        text = self._table_values_gate(run, agent)
+        if text:
+            return 'table_values_review', text
         text = self._review_gate(run, agent)  # last: what the reviewer reads is what the other checks left
         return ('review_pending', text) if text else None

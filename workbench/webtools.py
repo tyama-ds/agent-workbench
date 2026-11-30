@@ -685,6 +685,9 @@ class WebTools:
         # the human chose that for this work. address -> what the site said; address -> how the asking ended;
         # address -> what was handed over (given again when the address is asked for again).
         self._human_fetch, self._human_refused, self._human_asked, self._human_results = False, {}, {}, {}
+        # Pages (not PDFs) the site refused: the human may be asked to open one and hand over the report's PDF
+        # from it, where the work needs a PDF and has none. address -> what the site said.
+        self._human_refused_pages = {}
         # PDFs this run downloaded (pdf_id -> its record); the library that keeps them is the application's.
         self._pdf_library, self._pdf_bytes, self.pdf_ids = None, 0, {}
         if type(self.timeout) not in {int, float} or not 1 <= self.timeout <= 60:
@@ -891,9 +894,9 @@ class WebTools:
                 data, content_type, final_url = await (self._request(args["url"], pdf=(self._pdf_bytes, PDF_SECONDS), facts=facts)
                                                        if wants_pdf else self._request(args["url"]))
             except _HTTPStatusError as refused:
-                if (self._human_fetch and wants_pdf and refused.status in BROWSER_TRY_STATUSES
-                        and _url(args["url"]).path.lower().endswith(".pdf")):
-                    self._human_refused[args["url"]] = str(refused)
+                if self._human_fetch and wants_pdf and refused.status in BROWSER_TRY_STATUSES:
+                    (self._human_refused if _url(args["url"]).path.lower().endswith(".pdf")
+                     else self._human_refused_pages)[args["url"]] = str(refused)
                 if self._browser_fetch is None or refused.status not in BROWSER_TRY_STATUSES:
                     raise
                 # The human allowed one try in a browser window for this work.
@@ -1283,16 +1286,31 @@ class WebTools:
         """The human chose, for this work, to be asked for a PDF that a site refuses to the application."""
         self._human_fetch = True
 
-    def human_fetch_pending(self) -> str:
-        """The PDF address this work was refused last and has not got, about which the human was not asked yet; or ''.
+    HUMAN_PAGE_ASKS = 2  # of them, how many may be for a page from which the human saves the report
 
-        Only an address that names a PDF and that the site refused (HTTP 403 or 202) to the ordinary request;
-        where a browser window was allowed, after that try failed as well.
+    def human_fetch_pending(self, pages: bool = False) -> str:
+        """The address this work was refused last and has not got, about which the human was not asked yet; or ''.
+
+        An address that names a PDF and that the site refused (HTTP 403 or 202) to the ordinary request;
+        where a browser window was allowed, after that try failed as well. With ``pages`` (the work is
+        about a PDF) and no such address: a refused page, while the work holds no PDF at all. Real-machine
+        case: the publisher's file address was gone (404), the report's page answered 403, and the human,
+        who could open that page, was asked twice in words to put the PDF into a folder.
         """
         if not self._human_fetch or self._pdf_library is None or len(self._human_asked) >= self.HUMAN_ASKS:
             return ""
-        return next((url for url in reversed(list(self._human_refused))
+        found = next((url for url in reversed(list(self._human_refused))
+                      if _handed_key(url) not in self._human_asked and url not in self._browser_results), "")
+        if found or not pages or self.pdf_ids:
+            return found
+        if sum(_handed_key(url) in self._human_asked for url in self._human_refused_pages) >= self.HUMAN_PAGE_ASKS:
+            return ""
+        return next((url for url in reversed(list(self._human_refused_pages))
                      if _handed_key(url) not in self._human_asked and url not in self._browser_results), "")
+
+    def human_fetch_is_page(self, url: str) -> bool:
+        """The address the human is asked about is a page from which they save the report, not the file itself."""
+        return url in self._human_refused_pages
 
     def human_limit(self) -> int:
         """The largest file the human may hand over: the size limit for PDFs (the human's setting)."""
@@ -1309,9 +1327,14 @@ class WebTools:
         """The file the human saved from ``url`` in their own browser and handed over: taken in like a fetched PDF."""
         result = await self._pdf_fetched(data, citable_url(url))
         result["fetched_with"] = "the human's own browser"
-        result["fetched_note"] = ("The site refused the application. The human opened this address in their own browser, saved "
-                                  "the PDF and handed that file over. The application did not check that the file is the one "
-                                  "at this address: confirm from its title and first pages that it is the document you asked for.")
+        result["fetched_note"] = (
+            ("The site refused this page to the application. The human opened the page in their own browser, saved the report's "
+             "PDF from it and handed that file over; this is that PDF, not the page. The application cannot tell which file of "
+             "the page it is: confirm from its title and first pages that it is the report you need.")
+            if url in self._human_refused_pages else
+            ("The site refused the application. The human opened this address in their own browser, saved "
+             "the PDF and handed that file over. The application did not check that the file is the one "
+             "at this address: confirm from its title and first pages that it is the document you asked for."))
         # For the report of the work: this file was not downloaded by the application.
         self.pdf_ids[result["pdf_id"]]["handed_over"] = True
         self._human_asked[_handed_key(url)] = f"PDF handed over by the human, {result.get('pages')} pages"

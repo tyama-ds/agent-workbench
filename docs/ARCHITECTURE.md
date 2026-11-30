@@ -887,6 +887,31 @@ the human turned it on (0.1.1.dev61; off by default).
   other. A page that a window read and that links to the file comes first
   (`_browser_from`).
 
+## Table figures against the cited page (0.1.1.dev98)
+
+- `workbench/tablecheck.py` is pure: `tables_of` (tables of a .docx or
+  .pptx as rows of cell texts), `cited_rows` (rows with "p.N": heading,
+  figures, page), `compare` (ok / mismatch / unknown against the text of
+  the page; mismatch only where a line that begins with the heading
+  exists), `differing` (one heading, other figures in two files) and
+  `mark` (the note appended to the cell that names the page).
+- `VerificationMixin._table_values_verify` runs at completion after the
+  quotation checks, on the files of `run['_saved_paths']` and the last
+  PDFs the work read; results are `run['_table_value_results']` and
+  `run['_table_differences']`. `_table_values_gate` sends the root
+  coordinator back once (code `table_values_review`, before the review
+  gate); `_table_values_mark` then writes the notes through the harness
+  (receipt `table_value_mark`) and `_table_values_footer` reports.
+- `_unrequested_files` / `_unrequested_footer`: files of
+  `run['_saved_paths']` that `run['_expected_outputs']` does not name and
+  that lie in a folder of a saved deliverable (not `run['_pdf_saved']`).
+- Hand-over for a page: `WebTools._human_refused_pages` keeps refused
+  addresses that do not name a PDF; `human_fetch_pending(pages=True)`
+  gives one only when no refused PDF address is open and the work has no
+  PDF (`HUMAN_PAGE_ASKS`). `Engine._fetch_by_human` passes `pages` when
+  the request speaks of a PDF or one was touched, and the approval's
+  arguments carry `page` for the wording of the card.
+
 ## Skills named in the request (0.1.1.dev97)
 
 - `SkillCatalog.named(task)` finds "$name" in the request and returns the

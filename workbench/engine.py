@@ -41,7 +41,8 @@ from .browser_search import SearchCache, SearchChallenge
 from .resources import ResourceGate
 from .redaction import SecretRedactor, RedactionCapacityError, REDACTION_CAPACITY_MESSAGE
 from .webtools import BrowserCheck, WebToolError, WebTools
-from .pdfdocs import PdfLibrary, PdfToolMixin, PDF_READ_TOOL, PDF_SAVE_TOOL, PDF_SEARCH_TOOL, MAX_PDF_BYTES, looks_like_pdf
+from .pdfdocs import (PdfLibrary, PdfToolMixin, PDF_READ_TOOL, PDF_SAVE_TOOL, PDF_SEARCH_TOOL, MAX_PDF_BYTES, looks_like_pdf,
+                      _PDF_WORD as PDF_WORD)
 from .history import HistoryStore, HistoryError, ArchivedReadOnly, public_document, archived_view, redact_tree as redact_history_tree
 from .securestore import CredentialStore, CredentialStorageError, SEARCH_BINDING
 from .ordered_engine import OrderedCollaborationMixin, ORDERED_NAMES
@@ -298,6 +299,9 @@ Read back the result when read access permits. Release reservations when finishe
 One file has one writer: workers report their values in finish_work, and one agent,
 normally the PM, writes the file once and reads it back before reporting on it.
 Do not save a draft or placeholder first: save a file when its content is ready.
+Save only the files the request asks for. Do not save working notes, lists of
+corrections or intermediate copies (for example *_fixnote.txt or *_fixed.txt) into
+the human's folders: say such things in finish_work or to a teammate instead.
 Only successful tool results establish a completed operation; report the actual path
 and distinguish saved files from proposals or failed/unverified operations. Directory
 creation appears in tool logs; saved-file receipts are only for actual file writes.
@@ -2757,6 +2761,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                             await self._tables_check(run)
                             await self._quotes_verify(run)
                             await self._quotes_correct(run, agent)
+                            await self._table_values_verify(run)
                         completion_notice = (None if agent.pending or run['model_calls'] + 1 >= limits['max_model_calls']
                                              else self._completion_notice(run, agent))
                         if completion_notice:
@@ -3015,9 +3020,9 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                 if terminal_response:
                     if agent.parent_id is None:
                         terminal_response = self._review_header(run) + terminal_response
-                        terminal_response += (self._outputs_footer(run) + self._tests_footer(run)
+                        terminal_response += (self._outputs_footer(run) + self._unrequested_footer(run) + self._tests_footer(run)
                                               + self._source_footer(run) + self._citations_footer(run)
-                                              + self._tables_footer(run) + self._quotes_footer(run) + self._pdf_footer(run)
+                                              + self._tables_footer(run) + self._quotes_footer(run) + self._table_values_footer(run) + self._pdf_footer(run)
                                               + self._main_pdf_footer(run) + self._review_footer(run))
                     self.record_result(agent, 'assistant_response', terminal_response, revision=turn_revision)
                 if agent.parent_id and not ordered_report_sent:
@@ -3562,17 +3567,20 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                     await self._tables_check(run)   # a table the request asks for
                     await self._quotes_verify(run)  # the quotations of the saved files, looked up in the PDF
                     await self._quotes_correct(run, agent)  # a page the PDF leaves no doubt about is written
+                    await self._table_values_verify(run)  # the rows of tables that name a page, looked up on that page
                 completion_notice = self._completion_notice(run, agent)
                 if completion_notice:
                     return {'ok': False, 'code': completion_notice[0], 'error': completion_notice[1]}
                 if agent.parent_id is None:
                     await self._quotes_mark(run, agent)  # what still does not match after the one send-back
+                    await self._table_values_mark(run, agent)
+                    await self._table_values_verify(run)  # as the files now stand
                 agent._revise_pending = False
                 summary += self._turn_footer(run, agent)
                 if agent.parent_id is None:
                     summary = self._review_header(run) + summary
-                    summary += (self._outputs_footer(run) + self._tests_footer(run) + self._source_footer(run)
-                                + self._citations_footer(run) + self._tables_footer(run) + self._quotes_footer(run)
+                    summary += (self._outputs_footer(run) + self._unrequested_footer(run) + self._tests_footer(run) + self._source_footer(run)
+                                + self._citations_footer(run) + self._tables_footer(run) + self._quotes_footer(run) + self._table_values_footer(run)
                                 + self._pdf_footer(run) + self._main_pdf_footer(run) + self._review_footer(run))
                 self.log(agent, 'result', summary)
                 self.record_result(agent, 'finish_work', summary, revision=getattr(agent, '_turn_revision', agent.result_revision))
@@ -4096,14 +4104,20 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         stands, and that address is not asked about again; nobody answering ends the asking for this run.
         """
         web = run['_web']
-        url = web.human_fetch_pending() if name == 'web_fetch' and run.get('human_fetch') else ''
+        # A refused page counts only where the work is about a PDF (the request says so, or one was touched).
+        pages = bool(run.get('_pdf_touched') or PDF_WORD.search(run.get('task') or ''))
+        url = web.human_fetch_pending(pages) if name == 'web_fetch' and run.get('human_fetch') else ''
         if not url or run.get('_human_fetch_unanswered'):
             raise failure
-        gave_up = ('人に、この PDF を自分のブラウザーで保存して渡すよう依頼しましたが、渡されませんでした。この URL について ask_user で'
-                   '重ねて依頼しないでください。別の公式な配布先を使うか、結果に「未取得」と明記してください')
+        page = web.human_fetch_is_page(url)
+        gave_up = (('人に、このページを自分のブラウザーで開いて報告書の PDF を保存して渡すよう依頼しましたが、渡されませんでした。'
+                    if page else '人に、この PDF を自分のブラウザーで保存して渡すよう依頼しましたが、渡されませんでした。')
+                   + 'この URL について ask_user で重ねて依頼しないでください（フォルダーに置くよう頼むこともしないでください）。'
+                     '別の公式な配布先を使うか、結果に「未取得」と明記してください')
         async with self._human_fetch_lock:
             try:
-                data = await self._await_approval(run, agent, 'human_fetch', {'url': url, 'limit': web.human_limit()},
+                data = await self._await_approval(run, agent, 'human_fetch',
+                                                  {'url': url, 'limit': web.human_limit(), 'page': page},
                                                   timeout=self.HUMAN_FETCH_SECONDS,
                                                   extra={'link': url, 'upload_limit': web.human_limit()})
             except ValueError as declined:
@@ -4121,7 +4135,8 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
             result['instead_of'] = args.get('url')
             result['instead_note'] = ('The address you asked for could not be read. The human saved the report at the address '
                                       'above in their own browser and handed it over; this is that file.')
-        text = (f"人が自分のブラウザーで保存した PDF を受け取りました（{result.get('pages')} ページ）: {self.redact(url)[:200]}")
+        text = (f"人が自分のブラウザーで保存した PDF を受け取りました（{result.get('pages')} ページ"
+                f"{'。拒否されたページから人が保存' if page else ''}）: {self.redact(url)[:200]}")
         self.log(agent, 'notice', text)
         self.event(run['id'], agent.id, 'browser_fetch', f'{agent.name}: {text}')
         return result
@@ -4172,8 +4187,13 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
 
     def _approval_summary(self, run, name, args):
         if name == 'human_fetch':
-            return ('このファイルは、サイトがアプリからの取得を拒否しました。自分のブラウザーでは開ける場合があります。\n'
-                    '1. 下の「自分のブラウザーで開く」を押して、PDF を開き、パソコンに保存してください。\n'
+            return (('このページを自分のブラウザーで開き、報告書の PDF を保存して渡してください。\n'
+                     'サイトがアプリからの取得を拒否したページです（PDF の場所はアプリには分かりません）。自分のブラウザーでは開ける場合があります。\n'
+                     '1. 下の「自分のブラウザーで開く」を押してこのページを開き、そこにある報告書の PDF をパソコンに保存してください。\n'
+                     if args.get('page') else
+                     'このファイルは、サイトがアプリからの取得を拒否しました。自分のブラウザーでは開ける場合があります。\n'
+                     '1. 下の「自分のブラウザーで開く」を押して、PDF を開き、パソコンに保存してください。\n')
+                    +
                     '2. 「保存した PDF を選ぶ」でそのファイルを選び、「このファイルを渡す」を押してください。\n'
                     '渡したファイルは、この作業の担当（モデル）が読みます。アプリは、ブラウザーを操作せず、フォルダーも探しません。\n'
                     f"URL: {args.get('url', '')}\n"
