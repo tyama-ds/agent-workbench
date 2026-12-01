@@ -178,9 +178,16 @@ async def test_a_plan_is_required_before_other_tools(tmp_path):
         assert 'Plan first' in engine._policy(run, pm)
         with pytest.raises(ValueError, match='plan_work'):
             await engine.execute_tool(run, pm, 'spawn_worker', {'role': 'w', 'task': 'しりとりを全部やって', 'profile_id': 'local'})
-        # asking for more participants than the cap is refused with the number, before anything is created
+        # The request names five people and the cap is three: the human is asked (tests/test_plan_people.py). The cap
+        # stays: the plan for five is refused with the number, before anything is created.
+        call = asyncio.create_task(engine.execute_tool(run, pm, 'plan_work', turns_plan()))
+        for _ in range(300):
+            await asyncio.sleep(.01)
+            if pm.approval:
+                break
+        engine.resolve_approval(pm.id, {'approval_id': pm.approval['id'], 'decision': 'reject'})
         with pytest.raises(ValueError, match='上限は3人'):
-            await engine.execute_tool(run, pm, 'plan_work', turns_plan())
+            await call
         assert len(run['agent_ids']) == 1 and pm.plan is None
         with pytest.raises(ValueError, match='2〜16人'):
             await engine.execute_tool(run, pm, 'plan_work', {'shape': 'turns', 'reason': '',

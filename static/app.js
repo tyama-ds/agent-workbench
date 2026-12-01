@@ -899,7 +899,7 @@ function requestedPeopleHint() {
   const counts=[...[...text.matchAll(/(\d{1,2})\s*人/g)].map(match=>Number(match[1])),...[...text.matchAll(/([二三四五六七八九十])人/g)].map(match=>kanji.indexOf(match[1])+2)].filter(count=>count>=2&&count<=16);
   const wanted=Math.max(0,...counts),limit=Number(ui.config?.limits?.max_workers??3);
   if(!Number.isInteger(total)||wanted<=total)return '';
-  return `依頼文に「${wanted}人」とあります。この作業の作業者の上限は ${total} 人です。${wanted}人で進めるには上限を ${wanted} 以上にしてください`+(wanted>limit?`（設定の「作業の上限」は ${limit} 人です。先に設定を変更してください）。`:'。');
+  return `依頼文に「${wanted}人」とあります。この作業の作業者の上限は ${total} 人です。${wanted}人で進めるには上限を ${wanted} 以上にしてください`+(wanted>limit?`（設定の「作業の上限」は ${limit} 人です）。`:'。')+'このまま始めた場合は、計画の時点で、この作業に限って上限を上げるかを確認します。';
 }
 function taskOrchestrationIssue() {
   const level=Number($('delegationLevel').value),count=Number($('workersPerPM').value),total=Number($('maxWorkers').value);
@@ -2314,10 +2314,12 @@ function renderRunList() {
   if(!ui.state.runs.length){$('runList').appendChild(element('p','sidebar-empty','ここにチームの作業が並びます'));return;}
   [...ui.state.runs].reverse().forEach(run=>{const button=element('button','run-link'+(run.id===ui.selectedRun?' selected':'')+(archivedRun(run)?' archived':''));button.type='button';button.dataset.focusKey=`run:${run.id}`;button.append(element('span','run-link-title',String(run.task||'作業').split('\n')[0]),element('span','run-link-meta',`${stateLabel(run)} · ${localTime(run.created_at)} · ${shortRunId(run)}${counts.get(run.id)?` · 質問 ${counts.get(run.id)}件`:''}${approvals.get(run.id)?` · 承認待ち ${approvals.get(run.id)}件`:''}${inputs.get(run.id)?` · 入力 ${inputs.get(run.id)}人`:''}`));button.addEventListener('click',()=>selectRun(run.id));$('runList').appendChild(button);});
 }
-const REASON_LABELS = {approval:'承認待ち',peer_message:'チーム連絡待ち',human_input:'回答待ち',teammates:'作業者待ち',teammate_error:'作業者エラー',delegation_incomplete:'委任手順が未完了',dependency_wait:'前工程の承認待ち',dependency_stale:'前工程変更・PM再依頼待ち',unit_stale:'単位内の成果が失効・親の再依頼待ち',collaboration_limit:'連携上限',needs_attention:'要確認',error:'エラー',review_unaddressed:'未完了（レビューの指摘が未対応）'};
+const REASON_LABELS = {approval:'承認待ち',peer_message:'チーム連絡待ち',human_input:'回答待ち',teammates:'作業者待ち',teammate_error:'作業者エラー',delegation_incomplete:'委任手順が未完了',dependency_wait:'前工程の承認待ち',dependency_stale:'前工程変更・PM再依頼待ち',unit_stale:'単位内の成果が失効・親の再依頼待ち',collaboration_limit:'連携上限',needs_attention:'要確認',error:'エラー',review_unaddressed:'未完了（レビューの指摘が未対応）',provider_quota:'停止（API のクレジット・利用枠切れ）',provider_auth:'停止（API キーが無効）',provider_model:'停止（モデル・接続先が見つからない）',provider_permission:'停止（API の権限がない）'};
+// A model connection that refuses every call until the human mends it: the agent's own label says which kind.
+const PROVIDER_STOP_REASONS=['provider_quota','provider_auth','provider_model','provider_permission'];
 // A saved work that ended with the reviewer's findings left as they were, and with every requested file there.
 function reviewLeftOpen(item) { return item?.status==='incomplete'&&item?.deliverables?.unaddressed===true&&!(Array.isArray(item?.output_check?.missing)&&item.output_check.missing.length); }
-function stateLabel(item) { const human=item?.stop_reason==='human_stop'?'人が停止':'';return archivedRun(item)||archivedAgent(item)?`保存履歴 · ${human||(reviewLeftOpen(item)?REASON_LABELS.review_unaddressed:statusLabel(displayStatus(item)))}`:human||(item?.status==='error'&&item?.stop_reason==='provider_output_limit'?'モデル出力上限':item?.status_reason==='dependency_stale'&&agentHierarchy(item)?.depth>=2?'前工程変更・直属親の再依頼待ち':REASON_LABELS[item?.status_reason]||statusLabel(item?.status)); }
+function stateLabel(item) { const human=item?.stop_reason==='human_stop'?'人が停止':'';return archivedRun(item)||archivedAgent(item)?`保存履歴 · ${human||(reviewLeftOpen(item)?REASON_LABELS.review_unaddressed:statusLabel(displayStatus(item)))}`:human||(item?.status==='error'&&item?.stop_reason==='provider_output_limit'?'モデル出力上限':item?.status==='error'&&PROVIDER_STOP_REASONS.includes(item?.stop_reason)?REASON_LABELS[item.stop_reason]:item?.status_reason==='dependency_stale'&&agentHierarchy(item)?.depth>=2?'前工程変更・直属親の再依頼待ち':REASON_LABELS[item?.status_reason]||statusLabel(item?.status)); }
 function badge(status,reason,agent=null) { return element('span','status-badge '+(Object.hasOwn(STATUS_LABELS,status)?status:''),agent?stateLabel(agent):REASON_LABELS[reason]||statusLabel(status)); }
 // Crew state vocabulary: icon + label + motion, never color alone. The label stays stateLabel().
 const CREW_STATES={working:{glyph:'▶',label:'作業中'},human:{glyph:'⏎',label:'回答待ち'},queued:{glyph:'⋯',label:'順番待ち'},waiting:{glyph:'Ⅱ',label:'待機'},
@@ -2553,7 +2555,7 @@ async function stopSelectedAgent() {
 // Phase 7: tool-call approval, the team memo and its proposals, and history search.
 // Every model/state string below is untrusted and is placed with textContent only.
 const APPROVAL_MODE_LABELS={ask:'毎回確認',always_allow:'常に許可'};
-const APPROVAL_TOOL_LABELS={python_execute:'Python の実行',run_tests:'テストの実行',selenium_browse:'ブラウザ操作',search_human_check:'検索の「人による確認」（ブラウザーで操作が必要）',fetch_human_check:'ページ取得の「人による確認」',human_fetch:'取得できない PDF を、自分のブラウザーで保存して渡す',screen_view:'画面の閲覧（1 枚撮って、モデルに送る）'};
+const APPROVAL_TOOL_LABELS={python_execute:'Python の実行',run_tests:'テストの実行',selenium_browse:'ブラウザ操作',search_human_check:'検索の「人による確認」（ブラウザーで操作が必要）',fetch_human_check:'ページ取得の「人による確認」',human_fetch:'取得できない PDF を、自分のブラウザーで保存して渡す',raise_workers:'依頼の人数に合わせて、この作業の作業者の上限を上げる',screen_view:'画面の閲覧（1 枚撮って、モデルに送る）'};
 const TEST_CHECK_LABELS={passed:'成功',failed:'失敗あり',missing:'未実行'};
 function searchUseLabel(use){
   const count=key=>Number.isSafeInteger(use?.[key])&&use[key]>0?use[key]:0;
@@ -3031,6 +3033,7 @@ function providerObservationLabel(agent) {
   const limit=p.phase==='queue_wait'?p.queue_timeout_seconds:p.phase==='response_wait'?p.request_timeout_seconds:null;
   if(typeof limit==='number'&&Number.isFinite(limit)&&limit>0)parts.push(`上限 ${observedSeconds(limit)}`);
   if(Number.isSafeInteger(p.attempt)&&p.attempt>1)parts.push(`試行 ${p.attempt}`);
+  if(p.phase==='retry_wait'&&typeof p.retry_after_seconds==='number'&&Number.isFinite(p.retry_after_seconds)&&p.retry_after_seconds>0)parts.push(`次の試行まで約 ${Math.ceil(p.retry_after_seconds)}秒`);
   if(['error','cancelled'].includes(p.phase)&&['queue_wait','response_wait'].includes(p.previous_phase))parts.push(`${p.previous_phase==='queue_wait'?'直前の受付待ち':'直前の応答待ち'} ${observedSeconds(p.previous_phase_elapsed_seconds)}`);
   if(typeof p.observed_at==='number'&&Number.isFinite(p.observed_at))parts.push(localTime(p.observed_at));
   return parts.join(' · ');

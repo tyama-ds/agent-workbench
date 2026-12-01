@@ -64,12 +64,17 @@ _PRIVATE_NETWORKS = tuple(ipaddress.ip_network(value) for value in
 
 
 class ProviderError(RuntimeError):
+    """A failed model call. ``code`` is the provider's own error code (a short token, never text of the body);
+    ``fatal`` names a failure that sending again cannot mend: quota, auth, model or permission."""
+
     def __init__(self, message: str, *, status: int | None = None, retryable: bool = False,
-                 retry_after: float | None = None):
+                 retry_after: float | None = None, code: str = "", fatal: str = ""):
         super().__init__(message)
         self.status = status
         self.retryable = retryable
         self.retry_after = retry_after
+        self.code = code
+        self.fatal = "" if retryable else fatal
 
 
 def retry_after_seconds(headers) -> float | None:
@@ -111,7 +116,54 @@ class ProviderContextOverflowError(ProviderError):
 # fixed codes and phrases are looked for; the body itself is never logged,
 # returned or shown.
 _QUOTA_CODES = frozenset({"insufficient_quota", "billing_hard_limit_reached", "billing_not_active",
-                          "credit_balance_too_low", "quota_exceeded"})
+                          "credit_balance_too_low", "quota_exceeded", "credit_balance_exhausted", "insufficient_credits"})
+# Failures that sending the same request again cannot mend. Real-machine case: the account's credit was used up;
+# the stream answered with an error, the coordinator stopped with "error during the stream; response body withheld",
+# and the work stood as "waiting" for half an hour with no reason on the screen.
+_FATAL_CODES = {
+    "quota": _QUOTA_CODES,
+    "auth": frozenset({"invalid_api_key", "incorrect_api_key", "authentication_error", "invalid_authentication",
+                       "unauthorized", "account_deactivated"}),
+    "model": frozenset({"model_not_found", "not_found_error", "deployment_not_found", "invalid_model"}),
+    "permission": frozenset({"permission_error", "permission_denied", "insufficient_permissions", "forbidden",
+                             "access_denied", "unsupported_country_region_territory"}),
+}
+_FATAL_STATUSES = {401: "auth", 402: "quota", 403: "permission", 404: "model"}
+_ERROR_CODE = re.compile(r"[a-z0-9_]{1,48}\Z")
+
+
+def clean_error_code(value) -> str:
+    """The provider's error code as a short token (letters, digits, underscore), or ''. Never free text."""
+    value = value.strip().lower().replace("-", "_").replace(".", "_") if isinstance(value, str) else ""
+    return value if _ERROR_CODE.match(value) else ""
+
+
+def error_code(body: bytes) -> str:
+    """error.code (or error.type) of a bounded JSON error body, as a short token; nothing else of the body."""
+    try:
+        value = json.loads(body[:ERROR_BODY_PEEK_BYTES].decode("utf-8", "replace"))
+    except (ValueError, RecursionError):
+        return ""
+    if not isinstance(value, dict):
+        return ""
+    error = value.get("error")
+    for item in (error if isinstance(error, dict) else {}, value):
+        for key in ("code", "type"):
+            # "error" as a type says nothing; the code beside it does.
+            code = clean_error_code(item.get(key))
+            if code and code not in {"error", "invalid_request_error"}:
+                return code
+    return clean_error_code((error if isinstance(error, dict) else value).get("type"))
+
+
+def fatal_kind(status, code: str) -> str:
+    """'quota' | 'auth' | 'model' | 'permission' for a failure that is not worth sending again, else ''."""
+    for kind, codes in _FATAL_CODES.items():
+        if code in codes:
+            return kind
+    if code in _RATE_LIMIT_CODES or code in _RETRYABLE_STREAM_ERRORS:
+        return ""
+    return _FATAL_STATUSES.get(status, "")
 _OVERFLOW_CODES = frozenset({"context_length_exceeded", "string_above_max_length", "request_too_large"})
 _OVERFLOW_PHRASES = ("context length", "context_length", "maximum context", "context window", "prompt is too long",
                      "too many tokens", "exceeds the context", "exceed context", "n_ctx", "input is too long",
@@ -627,8 +679,10 @@ def _stream_closed() -> ProviderError:
 
 
 def _stream_error(code) -> ProviderError:
+    retryable = isinstance(code, str) and code in _RETRYABLE_STREAM_ERRORS
+    code = clean_error_code(code)
     return ProviderError("Provider reported an error during the stream; response body withheld",
-                         retryable=isinstance(code, str) and code in _RETRYABLE_STREAM_ERRORS)
+                         retryable=retryable, code=code, fatal=fatal_kind(None, code))
 
 
 def _index(value, limit: int = 4096) -> int:
@@ -1143,18 +1197,21 @@ class ProviderClient:
                             async with asyncio.timeout(timeout):
                                 peek = await response.content.read(ERROR_BODY_PEEK_BYTES)
                             kind = classify_error_body(response.status, peek)
+                            code = error_code(peek)
                         except (aiohttp.ClientError, asyncio.TimeoutError, UnicodeError):
-                            kind = ""
-                        if kind == "quota":
+                            kind = code = ""
+                        if kind == "quota" or fatal_kind(None, code) == "quota":
                             raise ProviderError(message + "; the account quota or billing limit is exhausted, so this "
-                                                "is not retried. Add credit or switch the profile.", status=response.status)
+                                                "is not retried. Add credit or switch the profile.", status=response.status,
+                                                code=code, fatal="quota")
                         if kind == "context_overflow":
                             raise ProviderContextOverflowError(message + "; the request exceeds the model context",
                                                                status=response.status)
                         hint = _STATUS_HINTS.get(response.status)
                         raise ProviderError(message + (f"; {hint}" if hint else ""),
                                             status=response.status, retryable=response.status in RETRYABLE_STATUSES,
-                                            retry_after=retry_after_seconds(response.headers))
+                                            retry_after=retry_after_seconds(response.headers), code=code,
+                                            fatal=fatal_kind(response.status, code))
                     async with contextlib.aclosing(_timed_parts(response.content, first_deadline, timeout)) as parts:
                         if wire is not None and response.content_type == "text/event-stream":
                             return await _read_event_stream(parts, wire)
@@ -1191,7 +1248,10 @@ class ProviderClient:
                     raise ProviderOutputLimitError("OpenAI output token limit reached; no tools were executed")
                 if (data.get("status") not in {None, "completed"}
                         or data.get("error") is not None or data.get("incomplete_details") is not None):
-                    raise ProviderError("OpenAI response was incomplete or failed; no tools were executed")
+                    failure = data.get("error") if isinstance(data.get("error"), dict) else {}
+                    code = clean_error_code(failure.get("code") or failure.get("type"))
+                    raise ProviderError("OpenAI response was incomplete or failed; no tools were executed",
+                                        code=code, fatal=fatal_kind(None, code))
                 output = data["output"]
                 if not isinstance(output, list):
                     raise ValueError

@@ -4,6 +4,94 @@ Historical PR handoff evidence, source/run/artifact links and exact snapshot pro
 are available in the [verification evidence index](evidence/README.md). The current PR
 overview keeps only the latest head’s checks; archived claims retain their original scope.
 
+## 0.1.1.dev101 — A model connection that fails for good stops the work and says why (2026-12-01)
+
+Real-machine check of dev99: the account's credit was used up. Three
+seconds after the start the coordinator stopped with "Provider reported an
+error during the stream; response body withheld"; the work stood as
+"waiting" for about 2000 seconds, and the screen gave no reason. The same
+key answered a direct request with HTTP 429 `credit_balance_exhausted`.
+
+- A provider error now carries the provider's own error code
+  (`ProviderError.code`: `error.code`, else `error.type`, as a token of
+  letters, digits and underscores up to 48 characters; nothing else of
+  the body, which stays withheld) and, where sending again cannot help,
+  the kind of failure (`ProviderError.fatal`): `quota`
+  (credit_balance_exhausted, insufficient_quota, …, HTTP 402), `auth`
+  (invalid_api_key, authentication_error, HTTP 401), `model`
+  (model_not_found, not_found_error, HTTP 404) and `permission`
+  (permission_error, HTTP 403). This holds for an HTTP error, an error
+  event in a stream, and a streamed response that ended as failed.
+- The agent's error (log, event list, agent state) begins with who
+  answered, the status and the code, and for those four kinds what to
+  do: "OpenAI: 429 credit_balance_exhausted（API のクレジット残高または
+  利用枠が切れています。…） [モデル接続: …]".
+- When the coordinator's connection fails in one of those four ways and
+  nobody is at work, the work is no longer "waiting": its status is
+  `error`, with the reason `provider_quota`, `provider_auth`,
+  `provider_model` or `provider_permission` (shown as "停止（API のクレ
+  ジット・利用枠切れ）" and so on). A message from the human to the
+  coordinator starts it again, as before. A worker that fails this way
+  reports to its coordinator as before, now with that reason.
+- Temporary failures (rate limit, 5xx, a closed stream) are re-sent as
+  before. Each wait of the engine is now an event: which try comes next
+  and at about what time. The line about the provider's own short
+  re-sends shows the seconds to the next try.
+- Not done: a check of every model connection before the start. The
+  coordinator's first call is that check for its connection (the failure
+  above is now on the screen within seconds); a call to each worker
+  connection before any work would cost a request per start and, for a
+  local server or the Copilot bridge, load a model or open a
+  conversation.
+- Not verified here: the real providers' answers (only the shapes above,
+  from fixtures).
+
+## 0.1.1.dev100 — The number of people a request names; the coordinator's part, and a watch on it (2026-12-01)
+
+- "5人でしりとりして" ran with three participants, every time. The limit
+  of workers was three; the application refused the plan for five and
+  told the coordinator to plan three or to ask the human, and it planned
+  three. Nothing in the result said that five had been asked for. Which
+  of the two gives way, the limit or the request, is the human's
+  decision, and the application left it to the model.
+  - Before a plan with participants or assignments is looked at, the
+    application compares the number of people the request names
+    (`people_named`: "5人", "五人", "5 players"; outside turn-taking work
+    only where the wording names the team, "5人で", "5人体制") with what
+    this work may still create. More than that: the human is asked on a
+    card (`raise_workers`), once per work, ten minutes. Approved: the
+    limit of this work is raised to that number; the setting is not
+    changed. Rejected or not answered: the limit stays.
+  - A plan with fewer people than the request names, although the work
+    may have that many, is sent back once ("participants を 5 にしてくだ
+    さい"); a coordinator that plans the same again is taken at its word.
+  - Whenever the work runs with fewer people than the request names, the
+    result says so and why (the card was rejected, not answered, or the
+    coordinator's plan).
+  - The start screen's hint says that this question will come.
+- Models of the smaller kind keep the work instead of dividing it, or
+  declare a plan and do not create its workers.
+  - Where the human requires delegation (the existing setting 「委任必須」,
+    where a plan "solo" is refused and the coordinator has no work tools
+    until the reports are in), the application now creates the workers
+    of an accepted plan itself: one per assignment, in the declared
+    order, each with its role, goal, deliverable and acceptance as its
+    task. The coordinator decides the division; hiring is not left to
+    it. The number of assignments is the number required (not the
+    setting's count, where the plan has fewer).
+  - After a plan with assignments, the coordinator's instructions say
+    what its part is (answer, wait, check each report against its
+    acceptance, integrate, save, report) and what is not (the work an
+    assignment covers; a report that falls short is sent back, not
+    redone).
+  - A watch on the coordinator, kept by the application: where
+    delegation is optional and a coordinator with such a plan uses work
+    tools (search, fetch, code, writing; not reading) four times while
+    workers of the plan are missing or have not reported, it is told
+    once, and the event list says so to the human ("PM の監視: …"). The
+    watch counts; it decides nothing about the work.
+- Not verified here: any of this with a real small model.
+
 ## 0.1.1.dev99 — Table rows with Japanese headings are compared too; one hand-over card per address (2026-11-30)
 
 Real-machine check of dev98: both the IMF and the IEA work passed (the
