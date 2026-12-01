@@ -887,6 +887,27 @@ the human turned it on (0.1.1.dev61; off by default).
   other. A page that a window read and that links to the file comes first
   (`_browser_from`).
 
+## Sizes of the screen's parts; the lines between agents (0.1.1.dev102)
+
+- `preferences.ScreenLayout` (`ui-layout.json`, `checked_layout`): the
+  parts `left`, `right`, `team`, `feed`, `monitor`, each `free`, `size`
+  (80 to 4000, or null) and `collapsed` (rails only). `PUT /api/layout`;
+  `public_config()['layout']`.
+- Page: `readLayout`, `applyLayoutPreference`, `applyLayout` (data
+  attributes `data-left-rail`, `data-right-rail`, `data-free-team/-feed/
+  -monitor` and the custom properties `--team-height` and so on, on
+  `.app-shell`; an inline `grid-template-columns` only where a rail is
+  put away or was dragged), `layoutEdgeAt` (pointer on a free part's
+  edge), `saveLayout` (one request a moment after the last change).
+- Lines: `#teamMap[data-mail-view]` is `live` or `record`
+  (`networkMailView`: by the run's status unless `ui.networkMailRecord`
+  is set). `flashNetworkMail` marks a pair in `ui.networkMailLive` (no
+  timer: the mark goes at the first repaint after its time);
+  `paintNetworkMailView` sets `is-live`, `is-related` and `is-replay` on
+  the hit line, the track and the chip. Gradients and chips are kept in
+  groups of their own, so `ui.networkSvg` still holds a hit line and its
+  track per pair. `networkReplaySteps` / `toggleNetworkReplay`.
+
 ## Provider failures that are final (0.1.1.dev101)
 
 - `providers.error_code`, `clean_error_code`, `fatal_kind`;

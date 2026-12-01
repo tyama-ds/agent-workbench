@@ -4,6 +4,47 @@ Historical PR handoff evidence, source/run/artifact links and exact snapshot pro
 are available in the [verification evidence index](evidence/README.md). The current PR
 overview keeps only the latest head’s checks; archived claims retain their original scope.
 
+## 0.1.1.dev102 — Parts of the screen that are fixed or free; lines between agents only when they say something (2026-12-01)
+
+The human's words: everything is held within one screen, and from a small
+screen it is hard to see; each window should switch between a free and a
+fixed size; the arrows that stay in the team diagram are unsightly (moving
+while there is communication, something better to look at afterwards); and
+workers should be able to tell each other directly what they notice.
+
+- Every part of the main screen has a switch 「固定」/「可変」: the two rails
+  (the list of agents, the agent's details) and the panels of the centre
+  (the team diagram, the messages, the agents' states). Fixed is the
+  designed size. Free: the part's edge can be dragged (a rail's inner
+  edge for its width, a panel's lower edge for its height; with the
+  switch focused, the arrow keys do the same), and the centre scrolls
+  where its panels are taller than the screen.
+- The bar at the top has three buttons: put the left rail away, put the
+  right rail away, and 「広く」, which sets the centre's panels free at
+  once (and fixed again at once).
+- Nothing of this changes the screen until the human uses it: without a
+  rail put away or dragged, the stylesheet's own columns stand.
+- The choice is kept by the application (`ui-layout.json` beside the
+  settings, `PUT /api/layout`, read with the configuration), like the
+  faces: the page keeps nothing in the browser.
+- The team diagram no longer draws every sender-to-receiver pair for
+  good. While the team works, a line shows only while its message is new
+  (about six seconds, glowing and flowing) and while its agent is pointed
+  at. Looked at afterwards, or with 「連絡の記録」 pressed, the record is
+  shown: one ribbon per direction, running from the sender's colour to
+  the receiver's, as wide as the messages are many, with the number on
+  it where there are several. 「▶ 連絡を再生」 plays the messages in the
+  order they were sent (who to whom, and when; never the text).
+  A line can be pressed, as before, where it is drawn.
+- Workers could already write to each other directly (`send_message` to
+  any teammate). Their instructions now say to do so at once, with the
+  evidence, when they notice something that matters to a colleague's
+  part, and to tell the coordinator as well only when it changes the
+  plan.
+- Not verified here: a real small screen (checked at 1366x768 and
+  1280x720 in a browser here), and whether real models now write to each
+  other more.
+
 ## 0.1.1.dev101 — A model connection that fails for good stops the work and says why (2026-12-01)
 
 Real-machine check of dev99: the account's credit was used up. Three

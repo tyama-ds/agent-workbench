@@ -462,3 +462,54 @@ body{background:var(--cp-bg)}
 :root:not([data-layout=network-popout]) .app-shell[data-cockpit-view=network] .deliverables-panel{display:none}
 :root[data-layout=network-popout] .deliverables-panel{display:none}
 @media(max-width:640px){.deliverable-row{grid-template-columns:minmax(0,1fr)}}
+
+/* Lines between two agents: shown while a message is new, while its agent is pointed at, and as ribbons in the record view. */
+.team-map .network-mail-track{opacity:0;transition:opacity .9s ease,stroke-width .3s ease}
+.team-map .network-mail-count{opacity:0;pointer-events:none;transition:opacity .5s ease}
+.team-map .network-mail-line{pointer-events:none}
+.team-map .network-mail-line.is-live,.team-map .network-mail-line.is-related,.team-map[data-mail-view=record] .network-mail-line{pointer-events:stroke}
+.team-map .network-mail-track.is-related{opacity:.85;stroke:#9fc7d4;stroke-dasharray:6 5}
+.team-map .network-mail-track.is-live{opacity:1;stroke:#8feaf6;stroke-width:2.2;stroke-dasharray:9 7;filter:drop-shadow(0 0 5px rgba(109,233,243,.75));animation:mail-flow 1s linear infinite}
+@keyframes mail-flow{to{stroke-dashoffset:-32}}
+.team-map[data-mail-view=record] .network-mail-track{opacity:.9;color:#5fd6ec;stroke:var(--mail-stroke,#86b9c9);stroke-width:calc(1.2px + var(--mail-weight,1)*.9px);stroke-dasharray:none;stroke-linecap:round;filter:drop-shadow(0 0 4px rgba(95,214,236,.28))}
+.team-map[data-mail-view=record] .network-mail-line:hover+.network-mail-track,.team-map[data-mail-view=record] .network-mail-line:focus-visible+.network-mail-track{stroke:var(--mail-stroke,#f0be6a);stroke-width:calc(2.6px + var(--mail-weight,1)*.9px);filter:drop-shadow(0 0 7px rgba(246,207,134,.6))}
+.team-map[data-mail-view=record] .network-mail-count{opacity:1}
+.network-mail-count circle{fill:#10161d;stroke:#5fd6ec;stroke-opacity:.7;stroke-width:1}
+.network-mail-count text{fill:#e8f4f7;font:600 10px var(--mono,monospace)}
+.team-map.is-replaying .network-mail-track{opacity:.14;filter:none}
+.team-map.is-replaying .network-mail-count{opacity:.2}
+.team-map.is-replaying .network-mail-track.is-replay{opacity:1;stroke:#f6cf86;stroke-width:3.4;stroke-dasharray:10 7;filter:drop-shadow(0 0 8px rgba(246,207,134,.8));animation:mail-flow .7s linear infinite}
+.team-map.is-replaying .network-mail-count.is-replay{opacity:1}
+.network-mail-caption{margin:6px 12px 0;padding:5px 10px;border:1px solid #3a4a55;border-radius:999px;background:#10161d;color:#e8f4f7;font:11px var(--mono,monospace);width:fit-content;max-width:calc(100% - 24px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#networkMailRecord[aria-pressed=true]{border-color:#5fd6ec;color:#dff6fa}
+@media(prefers-reduced-motion:reduce){.team-map .network-mail-track.is-live,.team-map.is-replaying .network-mail-track.is-replay{animation:none}}
+
+/* Parts of the screen that are fixed (as designed) or free (their edge can be dragged), and rails that can be put away. */
+.layout-controls{display:flex;gap:6px;align-items:center;flex:none}
+.layout-controls .button[aria-pressed=false]{opacity:.62}
+#layoutRoomy[aria-pressed=true]{opacity:1;border-color:var(--cp-amber,#f0be6a)}
+.size-toggle{flex:none;margin-left:auto;padding:2px 8px;border:1px solid #3d4651;border-radius:999px;background:transparent;color:#a6aeb9;font-size:10px;line-height:1.5;white-space:nowrap}
+.size-toggle:hover,.size-toggle:focus-visible{color:#e8e4da;border-color:#6b7480}
+.size-toggle[aria-pressed=true]{color:#f6cf86;border-color:#8a6f3e;background:rgba(240,190,106,.08)}
+.rail-heading .size-toggle{margin-left:6px;margin-right:auto}
+.inspector-rail-heading{display:flex;align-items:center;gap:8px}
+/* Only where the screen has its columns: on a phone the parts stand below each other, with nothing to bring a rail back. */
+@media(min-width:641px){
+.app-shell:not([data-cockpit-view=inspector])[data-right-rail=collapsed]>.inspector-rail{display:none}
+.app-shell[data-left-rail=collapsed]>.sidebar{display:none}
+.app-shell>.sidebar.size-free{box-shadow:inset -3px 0 0 -1px rgba(240,190,106,.55)}
+.app-shell>.inspector-rail.size-free{box-shadow:inset 3px 0 0 -1px rgba(240,190,106,.55)}
+:root:not([data-layout=network-popout]) .app-shell[data-cockpit-view=network][data-free-team] .network-workspace,
+:root:not([data-layout=network-popout]) .app-shell[data-cockpit-view=progress][data-free-feed] .network-workspace{flex:none;grid-template-rows:auto;overflow:visible;min-height:0}
+:root:not([data-layout=network-popout]) .app-shell[data-free-team] .network-panel{height:var(--team-height,640px);min-height:260px}
+:root:not([data-layout=network-popout]) .app-shell[data-free-feed] .activity-panel{height:var(--feed-height,600px);min-height:220px}
+:root:not([data-layout=network-popout]) .app-shell[data-free-monitor] .coordination-monitor{flex:none;max-height:none;height:var(--monitor-height,auto);min-height:0}
+.network-panel.size-free,.activity-panel.size-free,.coordination-monitor.size-free{border-bottom:3px solid rgba(240,190,106,.6)}
+}
+:root[data-resize-edge=column],:root[data-resize-edge=column] *{cursor:col-resize!important}
+:root[data-resize-edge=row],:root[data-resize-edge=row] *{cursor:row-resize!important}
+:root[data-resizing] *{user-select:none!important}
+@media(max-width:640px){.layout-controls,.size-toggle{display:none}}
+@media(max-width:1100px){.layout-controls #toggleInspector{display:none}}
+.team-map[data-mail-view=record] .network-mail-count.single{opacity:0}
+.team-map.motion-off .network-mail-track{animation:none!important}
