@@ -80,7 +80,8 @@ def main(argv=None):
     except (ValueError, RuntimeError, OSError) as exc:
         print(f'Update stopped: {exc}', file=sys.stderr)
         print('Saved settings and history were not reset. '
-              'If network settings are needed, use Update.bat --interactive. '
+              'If the error above is a connection that timed out, this network needs the organization proxy: '
+              'double-click Update.bat again and enter the proxy URL when asked. '
               'Keep the existing folder and inspect the failed setup step before retrying.', file=sys.stderr)
         return 1
 
