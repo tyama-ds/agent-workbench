@@ -4,6 +4,48 @@ Historical PR handoff evidence, source/run/artifact links and exact snapshot pro
 are available in the [verification evidence index](evidence/README.md). The current PR
 overview keeps only the latest head’s checks; archived claims retain their original scope.
 
+## 0.1.1.dev101 — A model connection that fails for good stops the work and says why (2026-12-01)
+
+Real-machine check of dev99: the account's credit was used up. Three
+seconds after the start the coordinator stopped with "Provider reported an
+error during the stream; response body withheld"; the work stood as
+"waiting" for about 2000 seconds, and the screen gave no reason. The same
+key answered a direct request with HTTP 429 `credit_balance_exhausted`.
+
+- A provider error now carries the provider's own error code
+  (`ProviderError.code`: `error.code`, else `error.type`, as a token of
+  letters, digits and underscores up to 48 characters; nothing else of
+  the body, which stays withheld) and, where sending again cannot help,
+  the kind of failure (`ProviderError.fatal`): `quota`
+  (credit_balance_exhausted, insufficient_quota, …, HTTP 402), `auth`
+  (invalid_api_key, authentication_error, HTTP 401), `model`
+  (model_not_found, not_found_error, HTTP 404) and `permission`
+  (permission_error, HTTP 403). This holds for an HTTP error, an error
+  event in a stream, and a streamed response that ended as failed.
+- The agent's error (log, event list, agent state) begins with who
+  answered, the status and the code, and for those four kinds what to
+  do: "OpenAI: 429 credit_balance_exhausted（API のクレジット残高または
+  利用枠が切れています。…） [モデル接続: …]".
+- When the coordinator's connection fails in one of those four ways and
+  nobody is at work, the work is no longer "waiting": its status is
+  `error`, with the reason `provider_quota`, `provider_auth`,
+  `provider_model` or `provider_permission` (shown as "停止（API のクレ
+  ジット・利用枠切れ）" and so on). A message from the human to the
+  coordinator starts it again, as before. A worker that fails this way
+  reports to its coordinator as before, now with that reason.
+- Temporary failures (rate limit, 5xx, a closed stream) are re-sent as
+  before. Each wait of the engine is now an event: which try comes next
+  and at about what time. The line about the provider's own short
+  re-sends shows the seconds to the next try.
+- Not done: a check of every model connection before the start. The
+  coordinator's first call is that check for its connection (the failure
+  above is now on the screen within seconds); a call to each worker
+  connection before any work would cost a request per start and, for a
+  local server or the Copilot bridge, load a model or open a
+  conversation.
+- Not verified here: the real providers' answers (only the shapes above,
+  from fixtures).
+
 ## 0.1.1.dev100 — The number of people a request names; the coordinator's part, and a watch on it (2026-12-01)
 
 - "5人でしりとりして" ran with three participants, every time. The limit

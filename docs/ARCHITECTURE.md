@@ -887,6 +887,20 @@ the human turned it on (0.1.1.dev61; off by default).
   other. A page that a window read and that links to the file comes first
   (`_browser_from`).
 
+## Provider failures that are final (0.1.1.dev101)
+
+- `providers.error_code`, `clean_error_code`, `fatal_kind`;
+  `ProviderError(code=, fatal=)` (fatal is empty for a retryable error).
+- `Engine._provider_failure_text(profile, exc)` is attached to the error
+  as `display` where the model loop gives up, and leads `agent.last_error`.
+  `agent.stop_reason` becomes `provider_<fatal>` (`PROVIDER_FATAL_REASONS`).
+- `_run_status`: with nobody at work and a coordinator stopped that way
+  (`_provider_fatal`), the run's status is `error`; `run_status_reason`
+  returns the coordinator's stop reason. `enqueue` of a human message
+  clears it as for any error.
+- The engine's outage waits (`TRANSIENT_OUTAGE_DELAYS`) emit an event of
+  kind `error` with the try and the time.
+
 ## People named in the request; the plan's workers; the watch (0.1.1.dev100)
 
 - `turn_engine.people_named(task, turns=)` and `TurnWorkMixin._plan_people`

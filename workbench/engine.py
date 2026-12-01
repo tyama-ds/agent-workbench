@@ -130,6 +130,15 @@ WRAP_UP_NOTICE = ('[application notice] Only one model call remains in the share
 # Waits before re-sending a model call after the provider's own retries were
 # exhausted by a transient failure (seconds; one entry per extra attempt).
 TRANSIENT_OUTAGE_DELAYS = (30, 90)
+# A provider failure that sending again cannot mend: what it is, for the human, and what to do about it.
+PROVIDER_FATAL_HINTS = {
+    'quota': 'API のクレジット残高または利用枠が切れています。プロバイダーの管理画面で補充するか、別のモデル接続を選んでください',
+    'auth': 'API キーが無効です。設定の「モデル接続」で API キーを確認してください',
+    'model': 'モデルまたは接続先が見つかりません。設定の「モデル接続」でモデル名と接続先 URL を確認してください',
+    'permission': 'この API キーには、このモデルを使う権限がありません。プロバイダーの管理画面で権限を確認してください',
+}
+PROVIDER_FATAL_REASONS = frozenset('provider_' + kind for kind in PROVIDER_FATAL_HINTS)
+PROVIDER_NAMES = {'openai': 'OpenAI', 'anthropic': 'Anthropic', 'local': 'Local'}
 PROBED_WINDOW_ALLOWANCE = 2  # estimated bytes per real token for a probed Local window
 INVALID_BATCH_RETRIES = 2
 CONTINUATION_NUDGE = ('[application notice] This turn has not finished: your last reply contained text but no tool call. '
@@ -1591,6 +1600,9 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
     def run_status_reason(self, run):
         if run['status'] == 'incomplete' and self._review_unaddressed(run) and not self._outputs_missing(run):
             return 'review_unaddressed'  # the files are there; what the reviewer found was left as it was
+        if run['status'] == 'error':
+            failed = self._provider_fatal(run)
+            return failed.stop_reason if failed is not None else 'error'
         if run['status'] != 'waiting':
             return run['status']
         agents = [self.agents[ident] for ident in run['agent_ids']]
@@ -2722,10 +2734,15 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                                         and not fallback_used and self._switch_to_fallback(run, agent, exc):
                                     fallback_used = redispatch = True
                                     break
+                                exc.display = self._provider_failure_text(profile, exc)   # for the human, where it is recorded
                                 raise
                             delay = TRANSIENT_OUTAGE_DELAYS[outage]
+                            what = self._provider_failure_text(profile, exc) or '一時的な接続・サーバーエラー'
+                            at = time.strftime('%H:%M:%S', time.localtime(time.time() + delay))
                             self.log(agent, 'notice', f'一時的な接続・サーバーエラーのため、{delay}秒後に同じ呼び出しを再送します'
                                                       f'（{outage + 1}/{len(TRANSIENT_OUTAGE_DELAYS)}）。')
+                            self.event(run['id'], agent.id, 'error', f'{agent.name}: 一時的な失敗のため再試行します（{what}）。'
+                                       f'再試行 {outage + 1}/{len(TRANSIENT_OUTAGE_DELAYS)} 回目を {at} ごろに行います')
                             async with self._run_deadline(run):
                                 await asyncio.sleep(delay)
                             if agent.closing:
@@ -3057,13 +3074,16 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
             self._release(agent)
         except Exception as exc:
             agent.status = 'error'
+            fatal = getattr(exc, 'fatal', '') if isinstance(exc, ProviderError) else ''
             agent.stop_reason = (exc.reason if isinstance(exc, RuntimeBudgetError) else
                                  'provider_timeout' if isinstance(exc, ProviderTimeoutError) else
-                                 'provider_output_limit' if isinstance(exc, ProviderOutputLimitError) else '')
+                                 'provider_output_limit' if isinstance(exc, ProviderOutputLimitError) else
+                                 'provider_' + fatal if fatal in PROVIDER_FATAL_HINTS else '')
             if isinstance(exc, ProviderOutputLimitError):
                 agent.output_limit_failures += 1
             try:
-                agent.last_error = self.redact(str(exc) or type(exc).__name__)[:1000]
+                display = getattr(exc, 'display', '') if isinstance(exc, ProviderError) else ''
+                agent.last_error = self.redact((display + ' — ' if display else '') + (str(exc) or type(exc).__name__))[:1000]
             except RedactionCapacityError:
                 agent.last_error = REDACTION_CAPACITY_MESSAGE
                 self._release(agent)
@@ -3088,6 +3108,26 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
             self._after_turn(run, agent)
             self._run_status(run)
 
+    @staticmethod
+    def _provider_failure_text(profile, exc):
+        """A failed model call for the human: who answered, the HTTP status and the provider's error code.
+
+        Real-machine case: "Provider reported an error during the stream; response body withheld" was all the
+        screen had, for an account whose credit was used up. The body stays withheld; its code is a short token.
+        """
+        if not (exc.status or exc.code or exc.fatal):
+            return ''
+        name = PROVIDER_NAMES.get(profile.get('kind'), str(profile.get('kind') or 'モデル接続'))
+        label = str(profile.get('label') or profile.get('id') or '')
+        what = ' '.join(str(part) for part in (exc.status, exc.code) if part) or 'エラー'
+        hint = PROVIDER_FATAL_HINTS.get(exc.fatal, '')
+        return f'{name}: {what}' + (f'（{hint}）' if hint else '') + (f' [モデル接続: {label}]' if label else '')
+
+    def _provider_fatal(self, run):
+        """The coordinator whose model connection failed for good, if nobody is at work any more; else None."""
+        return next((self.agents[ident] for ident in run['pm_agent_ids']
+                     if self.agents[ident].status == 'error' and self.agents[ident].stop_reason in PROVIDER_FATAL_REASONS), None)
+
     def _run_status(self, run):
         if run['status'] in {'stopped', 'stopping'}:
             return
@@ -3095,6 +3135,13 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         if any(a.status == 'working' or (self._dependency_can_start(a)
                and (a.status == 'queued' or (a.pending and not a.question and a.status != 'error'))) for a in agents):
             run['status'] = 'running'
+        elif self._provider_fatal(run) is not None:
+            # Waiting would bring nothing: the coordinator's model connection refuses every call until the human
+            # mends it (credit, key, model name, permission). The work has stopped, and says why. A message from
+            # the human to the coordinator starts it again.
+            run['status'] = 'error'
+            self._persist_run(run['id'])
+            return
         elif run.get('_collaboration_blocked') or any(a.approval or a.question or a.status == 'error' or a.waiting_for_workers or a.waiting_for_message or a.delegation_blocked
                 or self._hierarchy_stale(a)
                 or (self._dependency_open(a) and (self._dependency_stale(a) or self._dependency_blockers(a))) for a in agents):
