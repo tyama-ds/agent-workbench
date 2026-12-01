@@ -4,6 +4,37 @@ Historical PR handoff evidence, source/run/artifact links and exact snapshot pro
 are available in the [verification evidence index](evidence/README.md). The current PR
 overview keeps only the latest head’s checks; archived claims retain their original scope.
 
+## 0.1.1.dev103 — Update asks for the proxy as Setup does, and can keep it (2026-12-01)
+
+- On the human's machine `Update.bat` failed every time with
+  "Retrying ... connection broken by ConnectTimeoutError ... Connection to
+  pypi.org timed out ... /simple/cffi/". Nothing was wrong with cffi (its
+  pin and all 100 hashes agree with the index, and a fresh install and
+  the update path through the earlier locks pass here): it is the first
+  package that is new since cryptography was added, so it is the first
+  one pip has to fetch. The network needs the organization's proxy. Setup
+  had been given it by hand; that entry is deliberately not kept, and
+  `Update.bat`, double-clicked, asked nothing and went to the index
+  directly.
+  - `Update.bat` without arguments now asks for the proxy URL and the CA
+    file as `Setup.bat` does (blank keeps existing pip/environment
+    settings). With arguments it stays unattended, as before.
+  - Where an entry was typed, one more question follows: keep the
+    entries for later updates of this folder? Only "y" keeps them, and
+    only after the packages were installed with them. They are written
+    as the private environment's own pip settings (`.venv\pip.ini`,
+    pip's standard file for an environment), so every later run uses
+    them and blank entries are enough. A proxy with credentials is
+    refused before, as always; the values are not printed; a settings
+    file that Setup did not write is left alone; a path the system's
+    code page cannot write is used for that run only. `--save-network`
+    asks for the same on the command line.
+  - The failure text of the dependency step, and of Update, says that a
+    timed-out connection usually means the proxy is needed, and what to
+    do.
+- Not verified here: the batch file on Windows (its tests run in CI) and
+  the human's network.
+
 ## 0.1.1.dev102 — Parts of the screen that are fixed or free; lines between agents only when they say something (2026-12-01)
 
 The human's words: everything is held within one screen, and from a small

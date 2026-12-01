@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import locale
 import os
 from pathlib import Path
 import platform
@@ -20,12 +21,17 @@ FORBIDDEN_PIP_OPTIONS = ('TARGET', 'PREFIX', 'ROOT', 'PYTHON', 'USER', 'REQUIREM
                          'CONSTRAINT', 'BUILD_CONSTRAINT', 'EDITABLE', 'TRUSTED_HOST')
 CONFIG_MARKER = ":env:.disable-pip-version-check='1'"
 INSPECTION_OPTIONS = ('QUIET', 'VERBOSE', 'GLOBAL', 'SITE', 'USER', 'HELP', 'VERSION', 'ISOLATED')
+# Real-machine case: Setup was given the organization's proxy by hand; Update.bat, double-clicked, asked nothing,
+# went to the package index directly and timed out at the first package that was new ("... connection to pypi.org
+# timed out ... /simple/cffi/"), every time. Update now asks as Setup does, and the two entries can be kept, at
+# the human's request only, as the private environment's own pip settings (pip's standard file for an environment).
+NETWORK_NOTE = '# Written by Agent Workbench Setup/Update at your request. Delete this file to forget these network settings.'
 STAGES = {
     'environment': ('Create private environment', 'Ask IT to check the approved Python installation and folder permissions. If a partial .venv remains, use a newly extracted source folder.'),
     'interpreter': ('Validate private interpreter', 'The existing .venv is incomplete, moved, or unsupported. Use a newly extracted source folder and approved standard 64-bit CPython 3.11-3.13.'),
     'pip': ('Check private pip', 'This environment needs working pip with --python support (pip 22.3 or newer). Ask IT to repair the approved Python installation or use a newly extracted source folder; setup will not upgrade pip automatically.'),
     'configuration': ('Check pip configuration', 'Ask IT to review pip configuration. No dependency packages were installed.'),
-    'dependencies': ('Install locked dependencies', 'Check the preceding pip error: proxy/407 needs IT-approved connectivity/authentication; certificate errors need an approved CA bundle; missing wheels need the matching Python version and architecture. Retry with the same source or an approved offline wheelhouse.'),
+    'dependencies': ('Install locked dependencies', 'Check the preceding pip error: a connection that "timed out" (for example to pypi.org) usually means this network needs the organization proxy, so run Setup.bat or Update.bat again by double-click and enter the proxy URL when asked; proxy/407 needs IT-approved connectivity/authentication; certificate errors need an approved CA bundle; missing wheels need the matching Python version and architecture. Retry with the same source or an approved offline wheelhouse.'),
     'application': ('Install local application', 'The local-only application install failed. Ask IT to check the source folder and locked build tools; no online fallback is used.'),
     'consistency': ('Check package consistency', 'The private environment has inconsistent dependencies. Retry Setup.bat using the same lock and approved package source.'),
     'imports': ('Check application imports', 'A required module could not load. Ask IT to review the preceding error and any application-control block; do not disable protection.'),
@@ -95,7 +101,45 @@ def parser():
     result.add_argument('--retries', type=int, choices=range(0, 11), default=3, metavar='0..10')
     result.add_argument('--check', action='store_true', help='Report prerequisites without installing or using network')
     result.add_argument('--interactive', action='store_true', help='Ask for missing proxy and CA options before setup; blank keeps existing pip/environment settings')
+    result.add_argument('--save-network', action='store_true', help='After the packages installed, keep --proxy/--certificate as this folder\'s private pip settings for later updates')
     return result
+
+
+def network_settings_file(environment):
+    """pip's own settings file of one environment (its "site" level): read by every pip run of that environment."""
+    return Path(environment) / ('pip.ini' if os.name == 'nt' else 'pip.conf')
+
+
+def save_network_settings(environment, options):
+    """Keep the proxy and CA file that just worked, for later updates of this folder. Returns whether it was written.
+
+    Only at the human's request; never credentials (a proxy with them is refused before); never over a file
+    that someone else wrote. The values are not printed.
+    """
+    target = network_settings_file(environment)
+    lines = [NETWORK_NOTE, '[global]']
+    if options.proxy:
+        lines.append('proxy = ' + options.proxy)
+    if options.certificate:
+        lines.append('cert = ' + str(options.certificate))
+    text = '\n'.join(lines) + '\n'
+    encoding = locale.getpreferredencoding(False)   # pip reads its settings files in this encoding
+    try:
+        if any(char in value for value in lines[2:] for char in '\r\n') or len(lines) < 3:
+            raise ValueError
+        if target.exists() and (target.is_symlink() or not target.is_file()
+                                or target.read_text(encoding=encoding).splitlines()[:1] != [NETWORK_NOTE]):
+            print('Network settings were not saved: this environment already has pip settings that Setup did not write. They were left unchanged.')
+            return False
+        data = text.encode(encoding)
+        temporary = target.with_name(target.name + '.tmp')
+        temporary.write_bytes(data)
+        os.replace(temporary, target)
+    except (OSError, ValueError, UnicodeError):
+        print('Network settings were not saved (the file could not be written in a form pip reads). They were used for this run only.')
+        return False
+    print('Network settings saved for later updates of this folder. To forget them, delete the pip settings file in .venv.')
+    return True
 
 
 def interactive_options(options):
@@ -103,7 +147,7 @@ def interactive_options(options):
     # installs do not need (and must not accidentally acquire) network options.
     if not options.interactive or options.wheelhouse:
         return options
-    print('Optional network settings for this setup only. Blank keeps existing pip/environment settings.')
+    print('Optional network settings. Blank keeps existing pip/environment settings, including entries saved earlier for this folder.')
     print('Use values supplied by IT. Do not enter a username/password or a PAC URL.')
 
     def prompt(message):
@@ -112,19 +156,28 @@ def interactive_options(options):
         except (EOFError, KeyboardInterrupt):
             raise SetupCancelled from None
         # Explorer Copy as path surrounds local filenames with quotes. Input
-        # remains Python data; it is never sent through cmd or persisted.
+        # remains Python data; it is never sent through cmd, and kept only where the human answers "y" below.
         if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
             value = value[1:-1]
         return value
 
+    typed = False
     if options.proxy is None:
         proxy = prompt('Proxy URL (http://proxy.example:8080), or Enter to keep existing settings: ')
         if proxy:
-            options.proxy = validate_proxy(proxy)
+            options.proxy, typed = validate_proxy(proxy), True
     if options.certificate is None:
         certificate = prompt('Approved PEM CA file path, or Enter to keep existing settings: ')
         if certificate:
             options.certificate = Path(certificate)
+            try:
+                typed = typed or options.certificate.is_file()   # one that is not there is refused next; nothing to keep
+            except (OSError, ValueError):
+                pass
+    if typed and not options.save_network and not options.check:
+        # Asked only where something usable was typed: without it, every update would ask for the same entries again.
+        answer = prompt('Keep these entries for later updates of this folder? Type y to save them in .venv, or Enter for this time only: ')
+        options.save_network = answer.lower() in ('y', 'yes')
     return options
 
 
@@ -225,6 +278,8 @@ def install(options, *, runner=invoke):
             network += ['--cert', str(options.certificate)]
     base = pip + ['install', '--disable-pip-version-check', '--require-virtualenv']
     run_stage('dependencies', runner, base + network + ['--only-binary=:all:', '--require-hashes', '-r', root / 'requirements.lock'], cwd=root, env=child_env)
+    if options.save_network and not options.wheelhouse and (options.proxy or options.certificate):
+        save_network_settings(environment, options)   # after they were seen to work, and only as asked
     # Build tools are in the hash-locked wheel set; this stage must never fetch anything.
     run_stage('application', runner, base + ['--no-index', '--no-deps', '--no-build-isolation', '-e', str(root)], cwd=root, env=child_env)
     run_stage('consistency', runner, pip + ['check'], cwd=root, env=child_env)
