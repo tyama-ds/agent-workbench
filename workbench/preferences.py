@@ -42,3 +42,45 @@ class Preferences:
         os.replace(temporary, self.path)
         self.value = value
         return dict(value)
+
+
+# --- the sizes of the screen's parts ------------------------------------------------------------------------
+# Each part of the main screen is fixed (as designed) or free (the human drags its edge); a rail can be put away.
+# Kept by the application like the faces, in a file of its own: the page keeps nothing in the browser.
+LAYOUT_PARTS = {'left': True, 'right': True, 'team': False, 'feed': False, 'monitor': False}   # part -> can be put away
+LAYOUT_DEFAULT = {part: {'free': False, 'size': None, 'collapsed': False} for part in LAYOUT_PARTS}
+
+
+def checked_layout(value) -> dict:
+    """The layout as it is kept: every known part, each with free, size and collapsed of the known kinds."""
+    if not isinstance(value, dict) or set(value) != set(LAYOUT_PARTS):
+        raise ValueError('layout: left, right, team, feed, monitor が必要です')
+    result = {}
+    for part, rail in LAYOUT_PARTS.items():
+        row = value[part]
+        if not isinstance(row, dict) or set(row) != {'free', 'size', 'collapsed'} or type(row['free']) is not bool \
+                or type(row['collapsed']) is not bool:
+            raise ValueError(f'layout.{part}: free, size, collapsed が必要です')
+        size = row['size']
+        if size is not None and (type(size) is not int or not 80 <= size <= 4000):
+            raise ValueError(f'layout.{part}.size: 80〜4000 の整数、または null です')
+        result[part] = {'free': row['free'], 'size': size, 'collapsed': row['collapsed'] and rail}
+    return result
+
+
+class ScreenLayout:
+    def __init__(self, directory: Path):
+        self.path = Path(directory) / 'ui-layout.json'
+        self.value = checked_layout(LAYOUT_DEFAULT)
+        try:
+            self.value = checked_layout(json.loads(self.path.read_text(encoding='utf-8')))
+        except (OSError, ValueError):
+            pass  # none saved yet, or not readable as a layout: everything fixed, as designed
+
+    def save(self, value) -> dict:
+        value = checked_layout(value)
+        temporary = self.path.with_name(self.path.name + '.tmp')
+        temporary.write_text(json.dumps(value), encoding='utf-8')
+        os.replace(temporary, self.path)
+        self.value = value
+        return {part: dict(row) for part, row in value.items()}

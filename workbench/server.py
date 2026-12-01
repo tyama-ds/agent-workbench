@@ -207,6 +207,10 @@ def create_app(directory: Path, auth: BrowserAuth, *, client=None):
         """How the human likes the screen to look (the manner of the faces). Saved at any time, also while a team runs."""
         return web.json_response({'ok': True, 'preferences': engine.preferences.save(await body(request))})
 
+    async def layout(request):
+        """Which parts of the main screen are fixed, free (with their size) or put away. Saved at any time."""
+        return web.json_response({'ok': True, 'layout': engine.layout.save(await body(request))})
+
     async def config_export(request):
         return web.json_response(settings.export())
 
@@ -418,6 +422,7 @@ def create_app(directory: Path, auth: BrowserAuth, *, client=None):
     app.router.add_post('/api/runs/{id}/work-board', work_board)
     app.router.add_post('/api/provider-test', provider_test)
     app.router.add_put('/api/preferences', preferences)
+    app.router.add_put('/api/layout', layout)
     app.router.add_get('/faces/{style}/{name}', face)
     app.router.add_get('/{name}', static)
     return app

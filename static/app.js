@@ -134,7 +134,7 @@ function openNetworkWindow() {
   const opened=window.open(networkPopoutHref(ui.selectedRun),name,'popup,width=1440,height=900');
   if(opened)opened.opener=null;else notice('別ウィンドウを開けませんでした。ブラウザーのポップアップ設定を確認するか「別タブ」を使ってください。',true);
 }
-Object.assign(ui,{networkViews:new Map(),networkGesture:null,networkSuppressClick:null,networkParentLines:[],networkMailLines:[]});
+Object.assign(ui,{networkViews:new Map(),networkGesture:null,networkSuppressClick:null,networkParentLines:[],networkMailLines:[],networkMailLive:new Map(),networkMailRecord:null,networkReplay:null});
 Object.assign(ui,{networkHoverAgent:null,networkFocusAgent:null,networkPreviewHovered:false,networkPreviewDismissTimer:null,networkPreviewReady:false,networkPulses:new Map(),networkPulseSequence:0,networkMotionEnabled:true,networkConnected:false,networkReducedMotion:false});
 const NETWORK_NODE_SIZE=112,NETWORK_NODE_RADIUS=56,NETWORK_MAIL_SEEN_LIMIT=200,NETWORK_PULSE_LIMIT=16,NETWORK_PULSE_MS=1200,NETWORK_PREVIEW_DISMISS_MS=240;
 Object.assign(ui,{effectiveProviders:null,copilotAgentStatus:null,copilotDefaultsPending:false,modelChoicesTouched:false,copilotReconnectOperation:null});
@@ -488,7 +488,7 @@ async function discardSettings() {
     const response=await api('/api/config');
     if(workspace!==ui.workspaceGeneration||!$('settingsDialog').open)return;
     if(!validSavedSettings(response,response.config_revision))throw new Error('保存済み設定を確認できませんでした。');
-    ui.config=response.config;applyFacePreferences(response.preferences);ui.configRevision=response.config_revision;ui.configStale=false;ui.secretStatus=response.secret_status||{};acceptConnectionSettings(response);
+    ui.config=response.config;applyFacePreferences(response.preferences);applyLayoutPreference(response.layout);ui.configRevision=response.config_revision;ui.configStale=false;ui.secretStatus=response.secret_status||{};acceptConnectionSettings(response);
     renderSettings();invalidateDiagnostics();renderProfileChoices(true);inlineStatus($('settingsStatus'),'未保存の変更を破棄し、保存済み設定を読み直しました。');
   } catch(error){if(workspace===ui.workspaceGeneration&&$('settingsDialog').open)inlineStatus($('settingsStatus'),errorText(error),true);}
   finally{ui.settingsReloading=false;setSettingsLock(true);schedulePreflight();}
@@ -566,7 +566,7 @@ async function saveSettings(event) {
     // Acceptance updates the saved baseline even after close. It never submits,
     // discards, defaults or clamps the separate current task/settings drafts.
     let sameDraft=false;try{sameDraft=action.draft===ui.settingsDraftGeneration&&JSON.stringify(collectConfig())===JSON.stringify(action.config);}catch(_){}
-    ui.config=response.config;applyFacePreferences(response.preferences);ui.configRevision=response.config_revision;ui.configStale=false;ui.secretStatus=response.secret_status;ui.credentialGeneration++;acceptConnectionSettings(response);
+    ui.config=response.config;applyFacePreferences(response.preferences);applyLayoutPreference(response.layout);ui.configRevision=response.config_revision;ui.configStale=false;ui.secretStatus=response.secret_status;ui.credentialGeneration++;acceptConnectionSettings(response);
     ui.settingsDirty=!sameDraft;
     if(sameDraft){
       $('profilesEditor').querySelectorAll('.profile-editor').forEach(card=>{card._credential.id=inputValue(card.querySelector('[data-key="id"]'));});
@@ -1672,11 +1672,152 @@ async function submitWorkBoardPost(retry=false) {
     if(error.code==='redaction_capacity')hideWorkBoardAfterRedactionFailure();
   }finally{if(instance===ui.instanceId&&ui.workBoards.get(run.id)===board&&currentRunBoard(run.id)){renderWorkBoard(getRun());if(!board.operation)void loadWorkBoard(getRun(),true);}}
 }
+// --- the sizes of the screen's parts: fixed as designed, or free -------------------------------------------
+// Everything was held within one screen, each part with a share of it; on a small screen every part was small.
+// Each part can be set "free": its edge can then be dragged (the rails' width, a centre panel's height), and the
+// centre scrolls where its panels are taller than the screen. A rail can also be put away. "Fixed" is the designed
+// size. The choice is kept by the application (like the faces), not by the browser: it is read with the
+// configuration and saved a moment after a change.
+const LAYOUT_PARTS={left:{rail:true,min:180,label:'担当一覧の幅'},right:{rail:true,min:260,label:'担当の詳細の幅'},
+  team:{min:260,start:640,label:'チーム図の高さ'},feed:{min:220,start:600,label:'メッセージと進捗の高さ'},monitor:{min:140,label:'担当ごとの状況の高さ'}};   // the monitor, free, is as tall as what it holds until it is dragged
+function readLayout(saved) {
+  // What was saved, as far as it is a layout; anything else is "fixed, as designed".
+  const layout=Object.fromEntries(Object.keys(LAYOUT_PARTS).map(part=>[part,{free:false,size:null,collapsed:false}]));
+  for(const part of Object.keys(layout)){
+    const row=saved&&typeof saved==='object'?saved[part]:null;if(!row||typeof row!=='object')continue;
+    layout[part].free=row.free===true;layout[part].collapsed=LAYOUT_PARTS[part].rail===true&&row.collapsed===true;
+    if(Number.isSafeInteger(row.size)&&row.size>=80&&row.size<=4000)layout[part].size=row.size;
+  }
+  return layout;
+}
+function applyLayoutPreference(saved) {
+  if(ui.layoutDrag||ui.layoutSaveTimer)return;   // a change of this page is on its way: it is not taken back by an older answer
+  ui.layout=readLayout(saved);applyLayout();
+}
+function saveLayout() {
+  // A moment after the last change, so that a drag is one request.
+  clearTimeout(ui.layoutSaveTimer);
+  ui.layoutSaveTimer=setTimeout(async()=>{
+    ui.layoutSaveTimer=null;
+    try{await api('/api/layout',{method:'PUT',body:ui.layout});}catch(_){/* kept for this page as long as it is open */}
+  },400);
+}
+function layoutElement(part) {
+  return part==='left'?document.querySelector('.app-shell>.sidebar'):part==='right'?$('agentInspector'):part==='team'?document.querySelector('.network-panel')
+    :part==='feed'?document.querySelector('.activity-panel'):$('coordinationMonitor');
+}
+function layoutShown(node) { return Boolean(node)&&typeof getComputedStyle==='function'&&getComputedStyle(node).display!=='none'; }
+function paintLayoutControls() {
+  for(const [id,part] of [['sidebarSize','left'],['inspectorSize','right'],['teamSize','team'],['feedSize','feed'],['monitorSize','monitor']]){
+    const button=$(id),row=ui.layout?.[part];if(!button||!row)continue;
+    button.textContent=row.free?'可変':'固定';button.setAttribute('aria-pressed',String(row.free));
+    button.setAttribute('aria-label',`${LAYOUT_PARTS[part].label}: ${row.free?'可変':'固定'}`);
+    button.title=row.free?`可変: ${LAYOUT_PARTS[part].rail?'内側の端':'下の端'}をドラッグして大きさを変えられます（このボタンにフォーカスして矢印キーでも変えられます）。押すと固定に戻します`:'固定: 決まった大きさで表示しています。押すと、端をドラッグして大きさを変えられるようになります';
+  }
+  for(const [id,part] of [['toggleSidebar','left'],['toggleInspector','right']]){const button=$(id);if(button&&ui.layout)button.setAttribute('aria-pressed',String(!ui.layout[part].collapsed));}
+  const roomy=$('layoutRoomy');if(roomy&&ui.layout)roomy.setAttribute('aria-pressed',String(['team','feed','monitor'].every(part=>ui.layout[part].free)));
+}
+function applyLayout() {
+  const shell=document.querySelector('.app-shell'),layout=ui.layout;if(!shell||!layout)return;
+  for(const part of ['team','feed','monitor']){
+    const row=layout[part],key='free'+part[0].toUpperCase()+part.slice(1);
+    const height=row.size||LAYOUT_PARTS[part].start;
+    if(row.free)shell.dataset[key]='true';else delete shell.dataset[key];
+    if(row.free&&height)shell.style?.setProperty?.(`--${part}-height`,`${height}px`);else shell.style?.removeProperty?.(`--${part}-height`);
+  }
+  for(const part of Object.keys(LAYOUT_PARTS))layoutElement(part)?.classList.toggle('size-free',layout[part].free&&!layout[part].collapsed);
+  // The rails. Untouched, the stylesheet's own columns stand; only a rail that is put away or was dragged sets them.
+  shell.dataset.leftRail=layout.left.collapsed?'collapsed':layout.left.free?'free':'fixed';
+  shell.dataset.rightRail=layout.right.collapsed?'collapsed':layout.right.free?'free':'fixed';
+  if(shell.style)shell.style.gridTemplateColumns='';
+  paintLayoutControls();
+  if(!Object.values(layout).some(row=>row.free)&&document.documentElement?.dataset)delete document.documentElement.dataset.resizeEdge;
+  const custom=part=>layout[part].collapsed||(layout[part].free&&layout[part].size);
+  if(!shell.style||typeof getComputedStyle!=='function'||!(custom('left')||custom('right')))return;
+  const tracks=String(getComputedStyle(shell).gridTemplateColumns||'').split(' ').filter(Boolean).map(parseFloat);
+  if(tracks.length<2||tracks.some(value=>!Number.isFinite(value)))return;   // one column (a phone): nothing to arrange
+  const width=shell.clientWidth||0,limit=part=>Math.max(LAYOUT_PARTS[part].min,Math.min(layout[part].size,Math.round(width*.6)||layout[part].size));
+  const main=layoutShown($('main')),columns=[];
+  if(layoutShown(layoutElement('left')))columns.push(`${layout.left.free&&layout.left.size?limit('left'):tracks[0]}px`);
+  if(main)columns.push('minmax(0,1fr)');
+  if(layoutShown(layoutElement('right')))columns.push(main?`${layout.right.free&&layout.right.size?limit('right'):tracks[tracks.length-1]}px`:'minmax(0,1fr)');
+  if(columns.length)shell.style.gridTemplateColumns=columns.join(' ');
+}
+function layoutSize(part) {
+  // The size a part has now, as the start of a change.
+  const row=ui.layout[part],box=layoutElement(part)?.getBoundingClientRect?.();
+  return row.size||Math.round((LAYOUT_PARTS[part].rail?box?.width:box?.height)||LAYOUT_PARTS[part].start||LAYOUT_PARTS[part].min);
+}
+function setLayoutSize(part,size) {
+  const shell=document.querySelector('.app-shell'),most=LAYOUT_PARTS[part].rail?Math.round((shell?.clientWidth||1600)*.6):2400;
+  ui.layout[part].size=Math.max(LAYOUT_PARTS[part].min,Math.min(most,Math.round(size)));applyLayout();
+}
+function toggleLayoutFree(part) {
+  const row=ui.layout[part];row.free=!row.free;
+  if(row.free&&!row.size&&LAYOUT_PARTS[part].start)row.size=Math.max(LAYOUT_PARTS[part].start,layoutSize(part));
+  applyLayout();saveLayout();refitNetworkAfterLayout();
+}
+function refitNetworkAfterLayout() {
+  // The diagram has another space now: it is fitted to it again (as after the window's own size changes).
+  if(ui.cockpitView==='network'&&ui.selectedRun&&ui.networkLayout&&ui.networkCanvas)globalThis.requestAnimationFrame?.(()=>fitNetwork());
+}
+function layoutEdgeAt(event) {
+  // The free part whose edge lies under the pointer: a rail's inner edge, a centre panel's lower edge.
+  if(!ui.layout||event.target?.closest?.('dialog'))return null;
+  for(const part of Object.keys(LAYOUT_PARTS)){
+    const row=ui.layout[part];if(!row.free||row.collapsed)continue;
+    const node=layoutElement(part);if(!layoutShown(node))continue;
+    const box=node.getBoundingClientRect();if(!box.width||!box.height)continue;
+    const within=LAYOUT_PARTS[part].rail?event.clientY>=box.top&&event.clientY<=box.bottom:event.clientX>=box.left&&event.clientX<=box.right;
+    const edge=part==='left'?box.right:part==='right'?box.left:box.bottom,at=LAYOUT_PARTS[part].rail?event.clientX:event.clientY;
+    if(within&&Math.abs(at-edge)<=5)return part;
+  }
+  return null;
+}
+function initializeLayout() {
+  ui.layout=ui.layout||readLayout(null);ui.layoutDrag=null;ui.layoutSaveTimer=ui.layoutSaveTimer||null;
+  const root=document.documentElement;
+  for(const [id,part] of [['sidebarSize','left'],['inspectorSize','right'],['teamSize','team'],['feedSize','feed'],['monitorSize','monitor']]){
+    const button=$(id);if(!button)continue;
+    button.addEventListener('click',()=>toggleLayoutFree(part));
+    button.addEventListener('keydown',event=>{
+      const step={ArrowLeft:part==='left'?-24:part==='right'?24:0,ArrowRight:part==='left'?24:part==='right'?-24:0,ArrowUp:LAYOUT_PARTS[part].rail?0:-32,ArrowDown:LAYOUT_PARTS[part].rail?0:32}[event.key];
+      if(!step||!ui.layout[part].free)return;
+      event.preventDefault();setLayoutSize(part,layoutSize(part)+step);saveLayout();
+    });
+  }
+  for(const [id,part] of [['toggleSidebar','left'],['toggleInspector','right']])$(id)?.addEventListener('click',()=>{ui.layout[part].collapsed=!ui.layout[part].collapsed;applyLayout();saveLayout();refitNetworkAfterLayout();});
+  $('layoutRoomy')?.addEventListener('click',()=>{
+    const free=!['team','feed','monitor'].every(part=>ui.layout[part].free);
+    for(const part of ['team','feed','monitor']){ui.layout[part].free=free;if(free&&!ui.layout[part].size&&LAYOUT_PARTS[part].start)ui.layout[part].size=LAYOUT_PARTS[part].start;}
+    applyLayout();saveLayout();refitNetworkAfterLayout();
+  });
+  document.addEventListener('pointermove',event=>{
+    const drag=ui.layoutDrag;
+    if(drag){
+      const delta=LAYOUT_PARTS[drag.part].rail?(event.clientX-drag.at)*(drag.part==='left'?1:-1):event.clientY-drag.at;
+      setLayoutSize(drag.part,drag.size+delta);event.preventDefault();return;
+    }
+    if(!Object.values(ui.layout).some(row=>row.free))return;
+    const part=layoutEdgeAt(event);
+    if(part)root.dataset.resizeEdge=LAYOUT_PARTS[part].rail?'column':'row';else delete root.dataset.resizeEdge;
+  });
+  document.addEventListener('pointerdown',event=>{
+    if(event.button!==0)return;
+    const part=layoutEdgeAt(event);if(!part)return;
+    ui.layoutDrag={part,at:LAYOUT_PARTS[part].rail?event.clientX:event.clientY,size:layoutSize(part)};
+    root.dataset.resizing='true';event.preventDefault();event.stopPropagation();
+  },true);
+  const end=()=>{if(!ui.layoutDrag)return;ui.layoutDrag=null;delete root.dataset.resizing;saveLayout();refitNetworkAfterLayout();};
+  document.addEventListener('pointerup',end);document.addEventListener('pointercancel',end);
+  globalThis.addEventListener?.('resize',applyLayout);
+  applyLayout();
+}
 function setCockpitView(view) {
   // The centre shows one thing at a time: progress (who is doing what, and the messages), the team diagram, or the board.
   if(!['progress','network','board','inspector'].includes(view))return;
   rememberWorkBoardView();
-  ui.cockpitView=view;document.querySelector('.app-shell').dataset.cockpitView=view;
+  ui.cockpitView=view;document.querySelector('.app-shell').dataset.cockpitView=view;applyLayout();
   for(const [id,mode] of [['progressView','progress'],['networkView','network'],['boardView','board'],['inspectorView','inspector']])$(id).setAttribute('aria-pressed',String(view===mode));
   if(view!=='network'){clearNetworkHover();stopNetworkMotion();}
   // A diagram that was laid out while it was not on the screen is fitted to the space it now has.
@@ -1923,6 +2064,69 @@ function selectMailPair(from,to) {
 function networkMailPath(from,to,index) {
   return networkLinkGeometry(from,to,index).path;
 }
+// The lines between two agents are not drawn all the time (a diagram of five people had seven dashed arrows across
+// it, for good). A line shows while its message is new ("live"), while its agent is pointed at, and in the record
+// view, where it is a ribbon: as wide as the messages are many, running from the sender's colour to the receiver's.
+const NETWORK_MAIL_LIVE_MS=6000,NETWORK_REPLAY_STEP_MS=1100,NETWORK_REPLAY_LIMIT=40;
+function paintMailLink(entry,positions) {
+  const geometry=networkLinkGeometry(positions.get(entry.from),positions.get(entry.to),entry.index);
+  entry.line.setAttribute('d',geometry.path);entry.track.setAttribute('d',geometry.path);
+  if(entry.gradient)for(const [key,value] of [['x1',geometry.start.x],['y1',geometry.start.y],['x2',geometry.end.x],['y2',geometry.end.y]])entry.gradient.setAttribute(key,String(value));
+  if(entry.chip)entry.chip.setAttribute('transform',`translate(${(geometry.start.x+3*geometry.control1.x+3*geometry.control2.x+geometry.end.x)/8} ${(geometry.start.y+3*geometry.control1.y+3*geometry.control2.y+geometry.end.y)/8})`);
+}
+function networkMailView(run=getRun()) {
+  // While the team works, the lines are live. Looked at afterwards, the record is shown. The button overrides either.
+  if(typeof ui.networkMailRecord==='boolean')return ui.networkMailRecord?'record':'live';
+  return run&&!archivedRun(run)&&['running','working','queued','waiting'].includes(run.status)?'live':'record';
+}
+function paintNetworkMailView() {
+  const map=$('teamMap'),view=networkMailView(),button=$('networkMailRecord'),replay=$('networkMailReplay');if(!map)return;
+  map.dataset.mailView=view;
+  if(view!=='record'&&ui.networkReplay)stopNetworkReplay();
+  if(button){button.setAttribute('aria-pressed',String(view==='record'));button.title=view==='record'?'連絡の記録を表示中です。押すと、通信があったときだけ線を出す表示に戻します':'これまでの連絡を、太さと色の帯でまとめて表示します';}
+  if(replay){replay.hidden=view!=='record'||!ui.networkMailLines.length;replay.textContent=ui.networkReplay?'■ 再生を止める':'▶ 連絡を再生';replay.setAttribute('aria-pressed',String(Boolean(ui.networkReplay)));}
+  // No timer of its own: a line that was live goes out at the first repaint after its time (the page repaints with every poll).
+  const now=Date.now(),hover=ui.networkHoverAgent||ui.networkFocusAgent||null;
+  for(const [key,until] of ui.networkMailLive)if(until<=now)ui.networkMailLive.delete(key);
+  for(const entry of ui.networkMailLines){
+    const live=ui.networkMailLive.has(JSON.stringify([entry.from,entry.to])),related=Boolean(hover)&&(entry.from===hover||entry.to===hover),replaying=ui.networkReplay?.current===entry;
+    for(const node of [entry.line,entry.track,entry.chip]){if(!node)continue;node.classList.toggle('is-live',live);node.classList.toggle('is-related',related);node.classList.toggle('is-replay',replaying);}
+  }
+  map.classList.toggle('is-replaying',Boolean(ui.networkReplay));map.classList.toggle('motion-off',ui.networkMotionEnabled===false);
+}
+function flashNetworkMail(event) {
+  ui.networkMailLive.set(JSON.stringify([event.from_agent_id,event.to_agent_id]),Date.now()+NETWORK_MAIL_LIVE_MS);
+}
+function stopNetworkReplay() {
+  if(!ui.networkReplay)return;
+  clearTimeout(ui.networkReplay.timer);ui.networkReplay=null;
+  const caption=$('networkMailCaption');if(caption){caption.textContent='';caption.hidden=true;}
+  paintNetworkMailView();
+}
+function networkReplaySteps(run=getRun()) {
+  // One step per message, in the order they were sent: who wrote to whom, and when. Never the text of a message.
+  const seen=new Set(),steps=[];
+  for(const event of retainedTeamEvents(run)){
+    if(!['mail','mail_consumed'].includes(event.kind)||typeof event.from_agent_id!=='string'||typeof event.to_agent_id!=='string'||event.from_agent_id===event.to_agent_id)continue;
+    const key=typeof event.mail_id==='string'&&event.mail_id?event.mail_id:`event:${event.id}`;if(seen.has(key))continue;seen.add(key);steps.push(event);
+  }
+  return steps.slice(-NETWORK_REPLAY_LIMIT);
+}
+function stepNetworkReplay() {
+  const replay=ui.networkReplay;if(!replay)return;
+  if(replay.index>=replay.steps.length){stopNetworkReplay();return;}
+  const event=replay.steps[replay.index],name=id=>ui.state.agents.find(agent=>agent.id===id&&agent.run_id===ui.selectedRun)?.name||id;
+  replay.current=ui.networkMailLines.find(entry=>entry.from===event.from_agent_id&&entry.to===event.to_agent_id)||null;
+  const caption=$('networkMailCaption');
+  if(caption){caption.hidden=false;caption.textContent=`${replay.index+1} / ${replay.steps.length} · ${typeof event.at==='number'?localTime(event.at)+' · ':''}${name(event.from_agent_id)} → ${name(event.to_agent_id)}`;}
+  replay.index+=1;paintNetworkMailView();
+  replay.timer=setTimeout(stepNetworkReplay,NETWORK_REPLAY_STEP_MS);
+}
+function toggleNetworkReplay() {
+  if(ui.networkReplay){stopNetworkReplay();return;}
+  const steps=networkReplaySteps();if(!steps.length)return;
+  ui.networkReplay={steps,index:0,current:null,timer:null};stepNetworkReplay();
+}
 function networkNodeCenter(point) { return {x:point.x+NETWORK_NODE_RADIUS,y:point.y+NETWORK_NODE_RADIUS}; }
 function networkLinkGeometry(from,to,index=0,parent=false) {
   const a=networkNodeCenter(from),b=networkNodeCenter(to),dx=b.x-a.x,dy=b.y-a.y,length=Math.hypot(dx,dy)||1;
@@ -1982,6 +2186,7 @@ function renderNetworkPreview() {
   const agent=networkPreviewAgent(),pinned=ui.selectedRun?networkViewState().pinnedAgent:null;
   for(const [id,node] of ui.networkNodes){node.button.classList.toggle('pinned',id===pinned);node.button.setAttribute('aria-pressed',String(id===pinned));node.button.setAttribute('aria-expanded',String(id===agent?.id));}
   panel.hidden=!agent;
+  paintNetworkMailView();   // the lines of the agent pointed at
   if($('networkPreviewMonitor'))$('networkPreviewMonitor').textContent=agentMonitorText(agent);
   if(!agent){for(const id of ['networkPreviewTitle','networkPreviewState','networkPreviewRole','networkPreviewAssignment','networkPreviewLatest','networkPreviewCounts','networkPreviewError','networkPreviewMode'])$(id).textContent='';$('networkPreviewError').hidden=true;return;}
   const activity=agent.activity||{},latest=activity.latest_log,count=value=>Number.isSafeInteger(value)&&value>=0?String(value):'未取得';
@@ -2054,11 +2259,12 @@ function observeNetworkMail(agents,events) {
     if(event.run_id!==run.id||stage==='unknown'||typeof event.mail_id!=='string'||!event.mail_id||event.mail_id.length>256
       ||!ids.has(event.from_agent_id)||!ids.has(event.to_agent_id)||event.from_agent_id===event.to_agent_id)continue;
     const key=JSON.stringify([event.id,event.mail_id,stage]);
+    if(view.mailPrimed&&event.id>previous&&!view.mailSeen.has(key))flashNetworkMail(event);   // new since the last look: its line shows for a while
     if(animate&&event.id>previous&&!view.mailSeen.has(key))fresh.push(event);
     view.mailSeen.delete(key);view.mailSeen.add(key);
     while(view.mailSeen.size>NETWORK_MAIL_SEEN_LIMIT)view.mailSeen.delete(view.mailSeen.values().next().value);
   }
-  view.mailReady=allowed;
+  view.mailReady=allowed;view.mailPrimed=true;
   if(!allowed)stopNetworkMotion();
   else for(const event of fresh.slice(-NETWORK_PULSE_LIMIT))startNetworkMailPulse(event);
   paintNetworkMotionState();
@@ -2118,7 +2324,7 @@ function repaintNetworkGeometry() {
   const positions=ui.networkLayout?.positions;if(!positions)return;
   for(const [id,node] of ui.networkNodes){const point=positions.get(id);node.button.style.left=`${point.x}px`;node.button.style.top=`${point.y}px`;}
   for(const {line,id,parentId} of ui.networkParentLines)line.setAttribute('d',networkLinkGeometry(positions.get(parentId),positions.get(id),0,true).path);
-  for(const {line,track,from,to,index} of ui.networkMailLines){const path=networkMailPath(positions.get(from),positions.get(to),index);line.setAttribute('d',path);track.setAttribute('d',path);}
+  for(const entry of ui.networkMailLines)paintMailLink(entry,positions);
   for(const pulse of ui.networkPulses.values())paintNetworkPulse(pulse);
 }
 function moveNetworkNode(id,x,y) {
@@ -2194,7 +2400,9 @@ function initializeNetworkControls() {
   $('networkPreview').addEventListener('pointerleave',event=>{ui.networkPreviewHovered=false;scheduleNetworkPreviewDismiss(event.relatedTarget);});
   $('networkPreview').addEventListener('focusin',cancelNetworkPreviewDismiss);
   $('networkPreview').addEventListener('focusout',event=>scheduleNetworkPreviewDismiss(event.relatedTarget));
-  $('networkMotion').addEventListener('click',()=>{ui.networkMotionEnabled=!ui.networkMotionEnabled;stopNetworkMotion();paintNetworkMotionState();});
+  $('networkMotion').addEventListener('click',()=>{ui.networkMotionEnabled=!ui.networkMotionEnabled;stopNetworkMotion();paintNetworkMotionState();paintNetworkMailView();});
+  $('networkMailRecord')?.addEventListener('click',()=>{ui.networkMailRecord=networkMailView()!=='record';paintNetworkMailView();});
+  $('networkMailReplay')?.addEventListener('click',toggleNetworkReplay);
   const preference=window.matchMedia?.('(prefers-reduced-motion: reduce)');
   const updateMotionPreference=()=>{ui.networkReducedMotion=preference?.matches===true;stopNetworkMotion();paintNetworkMotionState();};
   updateMotionPreference();preference?.addEventListener?.('change',updateMotionPreference);
@@ -2222,7 +2430,7 @@ function renderTeamMap(agents) {
       const here=layout.positions.get(agent.id),parent=layout.positions.get(agent.parent_id);
       if(parent){const line=svgElement('path',{d:networkLinkGeometry(parent,here,0,true).path,class:'network-parent-line','aria-hidden':'true'});svg.appendChild(line);ui.networkParentLines.push({line,id:agent.id,parentId:agent.parent_id});}
     }
-    ui.networkSvg=svgElement('g',{class:'network-mail-lines'});svg.appendChild(ui.networkSvg);ui.networkPulseLayer=svgElement('g',{class:'network-mail-pulses','aria-hidden':'true'});svg.appendChild(ui.networkPulseLayer);canvas.appendChild(svg);
+    ui.networkMailFlows=svgElement('defs');svg.appendChild(ui.networkMailFlows);ui.networkSvg=svgElement('g',{class:'network-mail-lines'});svg.appendChild(ui.networkSvg);ui.networkMailChips=svgElement('g',{class:'network-mail-counts','aria-hidden':'true'});svg.appendChild(ui.networkMailChips);ui.networkPulseLayer=svgElement('g',{class:'network-mail-pulses','aria-hidden':'true'});svg.appendChild(ui.networkPulseLayer);canvas.appendChild(svg);
     for(const agent of agents) {
       const place=layout.positions.get(agent.id),button=element('button','network-node');button.type='button';button.dataset.agentId=agent.id;button.dataset.networkRole=independentReviewer(agent)?'reviewer':agent.parent_id?'worker':'pm';button.dataset.focusKey=`map:${agent.id}`;
       button.style.left=`${place.x}px`;button.style.top=`${place.y}px`;
@@ -2254,18 +2462,28 @@ function renderTeamMap(agents) {
   const links=currentMailLinks(agents,retainedTeamEvents(getRun())),mailKey=JSON.stringify(links);
   if(ui.networkSvg&&mailKey!==ui.networkMailKey) {
     ui.networkMailKey=mailKey;ui.networkMailLines=[];ui.networkSvg.replaceChildren();
+    if(ui.networkReplay)stopNetworkReplay();   // the lines it points at are drawn anew
+    const flows=ui.networkMailFlows,chips=ui.networkMailChips;flows?.replaceChildren();chips?.replaceChildren();
     links.forEach((link,index)=>{const from=ui.networkLayout.positions.get(link.from),to=ui.networkLayout.positions.get(link.to);
-      const path=networkMailPath(from,to,index);
+      const path=networkMailPath(from,to,index),count=Math.max(1,link.queued||0,link.consumed||0);
       // One continuous screen-space hit target; visual dashes are decorative.
       const line=svgElement('path',{d:path,class:`network-mail-line ${link.stage}`,role:'button',tabindex:0,'aria-label':`${agents.find(a=>a.id===link.from)?.name||link.from} → ${agents.find(a=>a.id===link.to)?.name||link.to} · ${networkDeliveryLabel(link.stage)} · 理解や完了の確認ではありません · 通信を見る`});
       const track=svgElement('path',{d:path,class:`network-mail-track ${link.stage}`,'marker-end':'url(#mailArrow)','aria-hidden':'true'});
       line.dataset.deliveryStage=link.stage;
       line.dataset.focusKey=`mail-line:${JSON.stringify([link.from,link.to])}`;line.addEventListener('click',()=>selectMailPair(link.from,link.to));
-      line.addEventListener('keydown',event=>{if(['Enter',' '].includes(event.key)){event.preventDefault();selectMailPair(link.from,link.to);}});ui.networkSvg.appendChild(line);ui.networkSvg.appendChild(track);ui.networkMailLines.push({line,track,from:link.from,to:link.to,index});
+      line.addEventListener('keydown',event=>{if(['Enter',' '].includes(event.key)){event.preventDefault();selectMailPair(link.from,link.to);}});ui.networkSvg.appendChild(line);ui.networkSvg.appendChild(track);
+      // For the record view: the sender's colour runs into the receiver's, the width says how many messages, the chip the number.
+      const gradient=svgElement('linearGradient',{id:`mailFlow${index}`,gradientUnits:'userSpaceOnUse'});
+      gradient.append(svgElement('stop',{offset:'0','stop-color':'#f6cf86'}),svgElement('stop',{offset:'1','stop-color':'#5fd6ec'}));flows?.appendChild(gradient);
+      // Through the style object, not a style attribute: the page's content security policy refuses inline style attributes.
+      track.dataset.mailWeight=String(Math.min(6,count));track.style?.setProperty?.('--mail-weight',track.dataset.mailWeight);track.style?.setProperty?.('--mail-stroke',`url(#mailFlow${index})`);
+      const chip=svgElement('g',{class:'network-mail-count'+(count>1?'':' single'),'aria-hidden':'true'}),label=svgElement('text',{'text-anchor':'middle',dy:'3.6'});
+      label.textContent=String(count);chip.append(svgElement('circle',{r:9}),label);chips?.appendChild(chip);
+      const entry={line,track,gradient,chip,from:link.from,to:link.to,index,count};ui.networkMailLines.push(entry);paintMailLink(entry,ui.networkLayout.positions);
     });
   }
   $('networkMailMeta').textContent=`最新100イベント内 · 通信 ${links.length} 方向（最大12） · キュー受理と会話取込を区別（理解・完了ではありません）`;
-  renderNetworkPreview();observeNetworkMail(agents,retainedTeamEvents(getRun()));
+  renderNetworkPreview();observeNetworkMail(agents,retainedTeamEvents(getRun()));paintNetworkMailView();
 }
 function renderAgentTabs(agents) {
   const signature=JSON.stringify([ui.selectedAgent,agents.map(agent=>[agent.id,agent.name,agent.role,agent.parent_id,agent.kind])]);if(signature===ui.tabsSignature)return;ui.tabsSignature=signature;
@@ -3238,6 +3456,7 @@ async function initialize() {
   $('openQuestionNotice').addEventListener('click',()=>{if($('taskDialog').open||$('settingsDialog').open)return;const entry=questionEntries()[0];if(entry)openQuestion(entry.agent.id);});
   renderQuestionNotice(questionEntries());
   initializeNetworkControls();
+  initializeLayout();
   $('progressView').addEventListener('click',()=>setCockpitView('progress'));
   // The manner the faces are drawn in, for as long as this page is open: one of the three, or whatever goes with each piece of work.
   $('faceStyleSelect').addEventListener('change',event=>{ui.faceStyle=faceStyles().includes(event.target.value)?event.target.value:'';renderRun();void saveFacePreferences();});
@@ -3374,7 +3593,7 @@ async function initialize() {
   try {
     const fragment=new URLSearchParams(location.hash.slice(1)),token=fragment.get('token');
     if(token){history.replaceState(null,'',location.pathname+location.search);acceptServerInstance(await api('/api/bootstrap',{method:'POST',headers:{'X-Workbench-Bootstrap':token},body:{}}));}
-    const response=await api('/api/config');ui.config=response.config;applyFacePreferences(response.preferences);ui.configRevision=response.config_revision;ui.secretStatus=response.secret_status||{};acceptConnectionSettings(response);ui.authenticated=true;renderSettings();renderProfileChoices();await pollState();
+    const response=await api('/api/config');ui.config=response.config;applyFacePreferences(response.preferences);applyLayoutPreference(response.layout);ui.configRevision=response.config_revision;ui.secretStatus=response.secret_status||{};acceptConnectionSettings(response);ui.authenticated=true;renderSettings();renderProfileChoices();await pollState();
   }catch(error){notice(errorText(error),true);setConnection(false,'Workbench 接続待ち');$('startRun').disabled=true;}
   window.setInterval(()=>pollState(),1000);
 }

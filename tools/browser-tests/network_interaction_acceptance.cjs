@@ -113,6 +113,9 @@ async function networkInteractionAcceptance({page,fixture,artifacts,report}) {
     await page.emulateMedia({reducedMotion:'reduce'});await consumed.waitFor({state:'detached'});
     fixture.events=[...fixture.events,{...fixture.events.at(-1),id:99003,kind:'mail',delivery_state:'queued',mail_id:'synthetic-reduced-mail',at:Date.now()/1000}];
     await nextPaint();assert.equal(await page.locator('.network-mail-pulse').count(),0,'Reduced-motion preference suppresses new activity animation');
+    // The lines between agents are drawn (and can be pressed) in the record view; the live view shows one only while its message is new.
+    if(await page.locator('#teamMap').getAttribute('data-mail-view')!=='record')await page.locator('#networkMailRecord').click();
+    assert.equal(await page.locator('#teamMap').getAttribute('data-mail-view'),'record');
     const line=page.locator('.network-mail-line');await line.waitFor();await page.locator('#networkFit').click();
     const hitSnapshot=()=>line.evaluate(line=>{
       const matrix=line.getScreenCTM(),preview=document.querySelector('#networkPreview');
