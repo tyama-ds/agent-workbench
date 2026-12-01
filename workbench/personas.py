@@ -50,24 +50,37 @@ def _seed(text: str) -> int:
     return seed
 
 
-def order(run_id: str) -> list[int]:
-    """The characters, shuffled for this piece of work exactly as the screen shuffles its faces."""
+def known(ident) -> bool:
+    """A character's id, as the start screen sends it for the coordinator's face."""
+    return isinstance(ident, str) and any(ident == row[0] for row in CHARACTERS)
+
+
+def order(run_id: str, first: str = '') -> list[int]:
+    """The characters, shuffled for this piece of work exactly as the screen shuffles its faces.
+
+    ``first``: the character the human chose for the coordinator. It comes first, and the others keep their
+    shuffled order behind it (so nobody else of the work gets the same face).
+    """
     seed, result = _seed(run_id), list(range(len(CHARACTERS)))
     for index in range(len(result) - 1, 0, -1):
         seed = (seed * 1664525 + 1013904223) & 0xFFFFFFFF
         other = seed % (index + 1)
         result[index], result[other] = result[other], result[index]
+    chosen = next((index for index, row in enumerate(CHARACTERS) if row[0] == first), None) if first else None
+    if chosen is not None:
+        result.remove(chosen)
+        result.insert(0, chosen)
     return result
 
 
-def character(run_id: str, place: int) -> tuple[str, str, str]:
+def character(run_id: str, place: int, first: str = '') -> tuple[str, str, str]:
     """The character of the agent that joined the work at this place (0 for the first)."""
-    return CHARACTERS[order(run_id)[max(0, place) % len(CHARACTERS)]]
+    return CHARACTERS[order(run_id, first)[max(0, place) % len(CHARACTERS)]]
 
 
-def policy(run_id: str, place: int) -> str:
+def policy(run_id: str, place: int, first: str = '') -> str:
     """What an agent is told about its manner of speaking: wording only, and where it does not apply."""
-    _, name, manner = character(run_id, place)
+    _, name, manner = character(run_id, place, first)
     return ('\nManner of speaking (wording only): on the screen the human sees you as the character '
             f'"{name}". In what you say to the human and to teammates (replies, messages, questions, the summary of '
             f'finish_work) speak in that character\'s manner when you write Japanese: {manner} '

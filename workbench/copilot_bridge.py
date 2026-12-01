@@ -26,6 +26,7 @@ from .providers import strict_json
 
 MAX_RESPONSE_BYTES = 256 * 1024
 HTTP_TIMEOUT = 2
+CLOSE_TIMEOUT = 180   # the bridge deletes each chat on the Copilot page; a work has several
 POLL_SECONDS = .25
 # The options this module starts a bridge with; a bridge's own text is checked for them first.
 START_OPTIONS = ('--host', '--port', '--backend', '--profile-mode', '--log-dir')
@@ -516,6 +517,39 @@ class CopilotBridgeManager:
                 'ready': ready, 'owned': self._owned is not None,
                 'borrowed': ready and self._owned is None, 'pid': self._owned.pid if self._owned else None,
                 'inference_tested': False, 'login_verified': False, **extra}
+
+    async def close_conversations(self, config, prefix, keep=()):
+        """Ask the bridge to close the conversations of one piece of work and to delete their Copilot chats.
+
+        Real-machine case: every agent has a Copilot conversation of its own, and they stayed in Copilot's
+        history after the work. Best effort: a bridge that does not know the request (an older one), is busy
+        or is gone changes nothing here. Only counts come back; nothing the bridge says is repeated.
+        """
+        try:
+            cfg = _config(config)
+        except BridgeFailure:
+            return None
+        if not cfg['enabled'] or not isinstance(prefix, str) or len(prefix) < 4:
+            return None
+        try:
+            async with aiohttp.ClientSession(trust_env=False, timeout=aiohttp.ClientTimeout(total=CLOSE_TIMEOUT)) as session:
+                async with session.post(cfg['base_url'] + '/conversations/close', allow_redirects=False,
+                                        json={'prefix': prefix, 'keep': [key for key in keep if isinstance(key, str)]}) as response:
+                    if response.status != 200:
+                        return None
+                    data = bytearray()
+                    async for chunk in response.content.iter_chunked(16384):
+                        data.extend(chunk)
+                        if len(data) > MAX_RESPONSE_BYTES:
+                            return None
+            value = strict_json(data.decode('utf-8'))
+            counts = {key: value[key] for key in ('sessions', 'deleted', 'kept')}
+            left = value['not_deleted']
+            if any(type(count) is not int or not 0 <= count <= 1000 for count in counts.values()) or not isinstance(left, list):
+                return None
+            return {**counts, 'not_deleted': min(len(left), 1000)}
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, UnicodeError, KeyError, TypeError):
+            return None
 
     def status(self, config):
         """Pure cached snapshot: no requests, spawning, or environment changes."""

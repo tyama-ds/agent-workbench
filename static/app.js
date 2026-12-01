@@ -858,6 +858,8 @@ function runPayload() {
   if(ui.config?.search?.enabled===true&&$('humanFetchAllow')?.checked===true)payload.human_fetch=true;
   // Agents speak like the faces the screen gives them unless the human unticks it for this piece of work.
   if($('personaAllow')&&$('personaAllow').checked!==true)payload.persona=false;
+  // The face the human chose for the coordinator; without a choice the faces are dealt as before.
+  if(FACES.some(face=>face.id===$('pmFaceSelect')?.value))payload.pm_face=$('pmFaceSelect').value;
   if(ui.config?.python?.executable&&$('pythonAllow')){
     const python=$('pythonAllow').checked===true;
     if(python!==(ui.config?.python?.enabled===true))payload.python=python;
@@ -1987,18 +1989,30 @@ function faceElement(face,style) { return style==='real'||style==='anime'?facePi
 // Which face an agent has: the faces are shuffled by the piece of work, and dealt in the order its agents joined.
 // The same work always shows the same faces; another piece of work has another cast.
 function faceSeed(text) { let seed=2166136261;for(const char of String(text)){seed^=char.codePointAt(0);seed=Math.imul(seed,16777619)>>>0;}return seed; }
-function faceOrder(runId) {
+// first: the character the human chose for the coordinator of that work (the run's pm_face). It comes first, and the
+// others keep their shuffled order behind it. The server deals the same way (workbench/personas.py).
+function faceOrder(runId,first='') {
   if(!ui.faceOrders)ui.faceOrders=new Map();
-  let order=ui.faceOrders.get(runId);if(order)return order;
+  const key=first?`${runId}\n${first}`:runId;
+  let order=ui.faceOrders.get(key);if(order)return order;
   let seed=faceSeed(runId);
   order=FACES.map((_,index)=>index);
   for(let index=order.length-1;index>0;index--){seed=(Math.imul(seed,1664525)+1013904223)>>>0;const other=seed%(index+1);[order[index],order[other]]=[order[other],order[index]];}
-  ui.faceOrders.set(runId,order);while(ui.faceOrders.size>64)ui.faceOrders.delete(ui.faceOrders.keys().next().value);
+  const chosen=first?FACES.findIndex(face=>face.id===first):-1;
+  if(chosen>=0)order=[chosen,...order.filter(index=>index!==chosen)];
+  ui.faceOrders.set(key,order);while(ui.faceOrders.size>64)ui.faceOrders.delete(ui.faceOrders.keys().next().value);
   return order;
 }
+function runPmFace(runId) { const chosen=(ui.state?.runs||[]).find(run=>run.id===runId)?.pm_face;return typeof chosen==='string'?chosen:''; }
 function agentFace(agent) {
   const place=Math.max(0,(ui.state?.agents||[]).filter(item=>item.run_id===agent.run_id).findIndex(item=>item.id===agent.id));
-  return FACES[faceOrder(agent.run_id)[place%FACES.length]];
+  return FACES[faceOrder(agent.run_id,runPmFace(agent.run_id))[place%FACES.length]];
+}
+// The start screen's choice of the coordinator's face: the characters by name, "おまかせ" first.
+function fillPmFaceChoices() {
+  const select=$('pmFaceSelect');if(!select||!select.appendChild)return;
+  if((select.children?.length||0)<=1)for(const face of FACES){const option=element('option','',`${face.name}（${face.kind==='robot'?'ロボット':'人'}）`);option.value=face.id;select.appendChild(option);}
+  select.value=ui.pmFace||'';
 }
 // The manners in use: the illustration and the real pictures, and the anime pictures only where the human ticked them.
 function faceStyles() { return ui.faceAnime===true?FACE_STYLES:FACE_STYLES.filter(style=>style!=='anime'); }
@@ -2008,13 +2022,13 @@ function faceStyle(runId) { const styles=faceStyles();return styles.includes(ui.
 // what was saved is taken over when the configuration is read, and a change is saved at once.
 function applyFacePreferences(value) {
   const anime=value?.face_anime===true,style=['flat','real','anime'].includes(value?.face_style)&&(value.face_style!=='anime'||anime)?value.face_style:'';
-  ui.faceAnime=anime;ui.faceStyle=style;
+  ui.faceAnime=anime;ui.faceStyle=style;ui.pmFace=FACES.some(face=>face.id===value?.pm_face)?value.pm_face:'';fillPmFaceChoices();
   const select=$('faceStyleSelect'),box=$('faceAnimeAllow');if(!select||!box)return;
   box.checked=anime;select.value=style||'auto';
   const option=select.querySelector?.('option[value="anime"]');if(option)option.disabled=!anime;
 }
 async function saveFacePreferences() {
-  const wanted={face_style:ui.faceStyle||'auto',face_anime:ui.faceAnime===true},status=$('facePreferenceStatus');
+  const wanted={face_style:ui.faceStyle||'auto',face_anime:ui.faceAnime===true,...(ui.pmFace?{pm_face:ui.pmFace}:{})},status=$('facePreferenceStatus');
   try{await api('/api/preferences',{method:'PUT',body:wanted});if(status)status.textContent='';}
   catch(_){if(status)status.textContent='絵柄の選択を保存できませんでした。この画面を開いている間は、選んだとおりに表示します。';}
 }
@@ -3462,6 +3476,8 @@ async function initialize() {
   $('faceStyleSelect').addEventListener('change',event=>{ui.faceStyle=faceStyles().includes(event.target.value)?event.target.value:'';renderRun();void saveFacePreferences();});
   // The anime pictures are used only while this is ticked (it starts unticked): then they join the manners that go with
   // each piece of work, and can be chosen. Unticked again, a choice of anime goes back to "whatever goes with the work".
+  fillPmFaceChoices();
+  $('pmFaceSelect')?.addEventListener('change',event=>{ui.pmFace=FACES.some(face=>face.id===event.target.value)?event.target.value:'';void saveFacePreferences();});
   $('faceAnimeAllow').addEventListener('change',event=>{
     ui.faceAnime=event.target.checked===true;const select=$('faceStyleSelect'),anime=select.querySelector('option[value="anime"]');
     if(anime)anime.disabled=!ui.faceAnime;

@@ -4,6 +4,55 @@ Historical PR handoff evidence, source/run/artifact links and exact snapshot pro
 are available in the [verification evidence index](evidence/README.md). The current PR
 overview keeps only the latest head’s checks; archived claims retain their original scope.
 
+## 0.1.1.dev104 — The Copilot route no longer starts a new conversation with every call; the coordinator's face can be chosen (2026-12-02)
+
+Real-machine report: with the Copilot bridge the work went round in a
+loop. The human saw that the history was not kept and that a new
+conversation window was opened at once, instead of the next message
+going into the same conversation.
+
+- The bridge continues a Copilot conversation only while what it sent
+  before still stands at the head of the next request. On the Copilot
+  route the live budget note has no slot of its own and was written into
+  the instructions (since 2026-11-14); its numbers change with every
+  call. So every call was "another conversation": a new chat, and the
+  whole history sent again, cut to what the bridge's limit left after
+  the instructions (which are long on this route: the operations are
+  listed in them), about a thousand characters. Copilot did not know
+  what it had done, and did it again.
+  - The live budget note is no longer sent on the Copilot route
+    (`Engine._live_note`). The budget is enforced by the application as
+    before; the notices at 80 per cent and before the last call, and
+    `list_team`, still say how it stands. Other routes are unchanged
+    (the note follows the history there, outside the cached part).
+  - The bridge itself was changed as well (for_eigyo, copilot-bridge):
+    instructions that change during the work are sent into the same
+    conversation; a rebuilt conversation keeps room for the history; a
+    text too long for one post goes in several posts instead of being
+    cut.
+- The coordinator's instructions after a plan listed each assignment's
+  goal cut at 160 characters, without saying so. They now give the goal
+  as the plan keeps it (up to 800 characters), and say where a longer
+  one continues.
+- Every agent has a Copilot conversation of its own, and they stayed in
+  Copilot's history after the work. When a work has ended (done or
+  incomplete) or was stopped, the application now asks the bridge to
+  close that work's conversations and to delete their chats on Copilot's
+  side (`POST /v1/conversations/close` with the work's id as prefix).
+  Not where an agent of the work ended in an error: those chats are kept
+  for the analysis of the error. Best effort and in the background: an
+  older bridge, or one that is busy or gone, changes nothing; the
+  coordinator's log says how many chats were deleted and how many could
+  not be. A work that is continued afterwards gets a new chat with its
+  history.
+- The coordinator's face can be chosen on the start screen (「PM の顔」:
+  one of the 26 characters, or "おまかせ"). The work carries the choice
+  (`pm_face`), the server deals the same way as the screen (the chosen
+  character first, the others in their shuffled order behind it), so the
+  manner of speaking goes with the face shown. The choice is kept with
+  the other screen preferences and is preselected for the next work.
+- Not verified here: the real Copilot (only the bridge's fake backend).
+
 ## 0.1.1.dev103 — Update asks for the proxy as Setup does, and can keep it (2026-12-01)
 
 - On the human's machine `Update.bat` failed every time with

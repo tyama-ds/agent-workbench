@@ -513,3 +513,4 @@ body{background:var(--cp-bg)}
 @media(max-width:1100px){.layout-controls #toggleInspector{display:none}}
 .team-map[data-mail-view=record] .network-mail-count.single{opacity:0}
 .team-map.motion-off .network-mail-track{animation:none!important}
+.pm-face-choice{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.pm-face-choice select{min-width:220px;max-width:100%}
