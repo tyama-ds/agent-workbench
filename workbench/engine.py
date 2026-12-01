@@ -1923,7 +1923,9 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         if unit and not finishing and (agent.parent_id is not None or policy['delegation_level'] != 2):
             return None  # Unit coordinators may work; current child approval gates their report.
         children = self._active_workers(run, agent)
-        if agent.parent_id is None and policy['delegation_level'] == 2 and not ordered and len(children) < policy['workers_per_pm']:
+        staffed = (getattr(agent, 'plan', None) or {}).get('staffed')   # the application created the plan's workers
+        needed = min(policy['workers_per_pm'], staffed) if staffed else policy['workers_per_pm']
+        if agent.parent_id is None and policy['delegation_level'] == 2 and not ordered and len(children) < needed:
             return ('delegation_required', '必要な人数のworkerへ担当を分けて委任してください。同じAPIを複数回選べます。')
         # A teammate the application closed at completion has no report to wait for or approve.
         children = [child for child in children if not getattr(child, '_settled', False)]
@@ -2908,6 +2910,9 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                             budget_notice = self._budget_notice(run, agent)
                             if budget_notice:
                                 result = {**result, 'budget_notice': budget_notice}
+                            watch = self._coordinator_watch(run, agent, name)
+                            if watch and isinstance(result, dict):
+                                result = {**result, 'coordinator_notice': watch}
                             encoded = json.dumps(result, ensure_ascii=False, allow_nan=False)
                             finished = result.get('ok') is not False and name in {'finish_work', 'ask_user'}
                             if name == 'submit_work_step' and result.get('ok') is True:
@@ -3020,7 +3025,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                 if terminal_response:
                     if agent.parent_id is None:
                         terminal_response = self._review_header(run) + terminal_response
-                        terminal_response += (self._outputs_footer(run) + self._unrequested_footer(run) + self._tests_footer(run)
+                        terminal_response += (self._people_footer(run) + self._outputs_footer(run) + self._unrequested_footer(run) + self._tests_footer(run)
                                               + self._source_footer(run) + self._citations_footer(run)
                                               + self._tables_footer(run) + self._quotes_footer(run) + self._table_values_footer(run) + self._pdf_footer(run)
                                               + self._main_pdf_footer(run) + self._review_footer(run))
@@ -3271,6 +3276,11 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         if ended and self._reservation_waiters:
             self._reservations_ended(ended)
 
+    @staticmethod
+    def _coordination_names():
+        """Tools with which a coordinator coordinates (and talks); the rest is work."""
+        return COORDINATION_TOOLS | TALK_TOOLS
+
     async def execute_tool(self, run, agent, name, args):
         if name not in TALK_TOOLS:
             agent._work_calls = getattr(agent, '_work_calls', 0) + 1  # a tool that reads, checks or saves
@@ -3281,7 +3291,8 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         if name == 'submit_turn':
             return self._turn_submit(run, agent, args)
         if name == 'plan_work':
-            return self._plan_work(run, agent, args)
+            await self._plan_people(run, agent, args)   # the request names more people than the limit: the human decides
+            return await self._plan_staff(run, agent, args, self._plan_work(run, agent, args))
         if name == 'export_turn_history':
             return await self._turn_export(run, agent, args)
         self._plan_guard(run, agent, name, args)
@@ -3579,7 +3590,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                 summary += self._turn_footer(run, agent)
                 if agent.parent_id is None:
                     summary = self._review_header(run) + summary
-                    summary += (self._outputs_footer(run) + self._unrequested_footer(run) + self._tests_footer(run) + self._source_footer(run)
+                    summary += (self._people_footer(run) + self._outputs_footer(run) + self._unrequested_footer(run) + self._tests_footer(run) + self._source_footer(run)
                                 + self._citations_footer(run) + self._tables_footer(run) + self._quotes_footer(run) + self._table_values_footer(run)
                                 + self._pdf_footer(run) + self._main_pdf_footer(run) + self._review_footer(run))
                 self.log(agent, 'result', summary)
@@ -4225,6 +4236,12 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         return {'ok': True, 'received': len(data), 'complete': True}
 
     def _approval_summary(self, run, name, args):
+        if name == 'raise_workers':
+            return (f"依頼文に「{args.get('named')}人」とありますが、この作業の作業者の上限は {args.get('limit')} 人です。\n"
+                    f"承認: この作業に限り、上限を {args.get('to')} 人に上げて、依頼どおりの人数で進めます（設定は変わりません）。\n"
+                    f"却下: 上限は {args.get('limit')} 人のままです。その人数以内で進め、結果に「依頼の人数と違う」ことを書きます。\n"
+                    '人数が増えると、モデルの呼び出しの回数も増えます。'
+                    f'{self.PEOPLE_ANSWER_SECONDS // 60} 分応答がない場合は、却下として進めます。')
         if name == 'human_fetch':
             return (('このページを自分のブラウザーで開き、報告書の PDF を保存して渡してください。\n'
                      'サイトがアプリからの取得を拒否したページです（PDF の場所はアプリには分かりません）。自分のブラウザーでは開ける場合があります。\n'

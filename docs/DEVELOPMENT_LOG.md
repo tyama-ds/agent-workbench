@@ -4,6 +4,52 @@ Historical PR handoff evidence, source/run/artifact links and exact snapshot pro
 are available in the [verification evidence index](evidence/README.md). The current PR
 overview keeps only the latest head’s checks; archived claims retain their original scope.
 
+## 0.1.1.dev100 — The number of people a request names; the coordinator's part, and a watch on it (2026-12-01)
+
+- "5人でしりとりして" ran with three participants, every time. The limit
+  of workers was three; the application refused the plan for five and
+  told the coordinator to plan three or to ask the human, and it planned
+  three. Nothing in the result said that five had been asked for. Which
+  of the two gives way, the limit or the request, is the human's
+  decision, and the application left it to the model.
+  - Before a plan with participants or assignments is looked at, the
+    application compares the number of people the request names
+    (`people_named`: "5人", "五人", "5 players"; outside turn-taking work
+    only where the wording names the team, "5人で", "5人体制") with what
+    this work may still create. More than that: the human is asked on a
+    card (`raise_workers`), once per work, ten minutes. Approved: the
+    limit of this work is raised to that number; the setting is not
+    changed. Rejected or not answered: the limit stays.
+  - A plan with fewer people than the request names, although the work
+    may have that many, is sent back once ("participants を 5 にしてくだ
+    さい"); a coordinator that plans the same again is taken at its word.
+  - Whenever the work runs with fewer people than the request names, the
+    result says so and why (the card was rejected, not answered, or the
+    coordinator's plan).
+  - The start screen's hint says that this question will come.
+- Models of the smaller kind keep the work instead of dividing it, or
+  declare a plan and do not create its workers.
+  - Where the human requires delegation (the existing setting 「委任必須」,
+    where a plan "solo" is refused and the coordinator has no work tools
+    until the reports are in), the application now creates the workers
+    of an accepted plan itself: one per assignment, in the declared
+    order, each with its role, goal, deliverable and acceptance as its
+    task. The coordinator decides the division; hiring is not left to
+    it. The number of assignments is the number required (not the
+    setting's count, where the plan has fewer).
+  - After a plan with assignments, the coordinator's instructions say
+    what its part is (answer, wait, check each report against its
+    acceptance, integrate, save, report) and what is not (the work an
+    assignment covers; a report that falls short is sent back, not
+    redone).
+  - A watch on the coordinator, kept by the application: where
+    delegation is optional and a coordinator with such a plan uses work
+    tools (search, fetch, code, writing; not reading) four times while
+    workers of the plan are missing or have not reported, it is told
+    once, and the event list says so to the human ("PM の監視: …"). The
+    watch counts; it decides nothing about the work.
+- Not verified here: any of this with a real small model.
+
 ## 0.1.1.dev99 — Table rows with Japanese headings are compared too; one hand-over card per address (2026-11-30)
 
 Real-machine check of dev98: both the IMF and the IEA work passed (the

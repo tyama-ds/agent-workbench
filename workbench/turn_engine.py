@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import re
+import unicodedata
 from pathlib import Path
 
 from .turns import MAX_PARTICIPANTS, MAX_STRIKES, MAX_TOTAL_TURNS, RULE_LABELS, RULES, TurnGame, TurnRejected
@@ -84,8 +85,178 @@ def _squash(value):
     return re.sub(r'\s+', '', value or '')
 
 
+_KANJI_PEOPLE = '二三四五六七八九十'
+# In a request that is not turn-taking, "5人" can be anything (five customers); only these wordings name the team.
+_TEAM_WORDS = r'(?:で|体制|チーム|に分|がかり|の(?:作業者|担当|ワーカー|エージェント|メンバー))'
+
+
+def people_named(task, *, turns) -> int:
+    """How many people the request names for the work itself (2 to MAX_PARTICIPANTS), or 0.
+
+    Real-machine case: "5人でしりとりして" ran with three participants, every time: the limit of workers was
+    three, the application told the coordinator to plan three or to ask, and it planned three.
+    """
+    text = unicodedata.normalize('NFKC', str(task or ''))
+    tail = '' if turns else _TEAM_WORDS
+    found = [int(match.group(1)) for match in re.finditer(r'(\d{1,2})\s*人' + tail, text)]
+    found += [_KANJI_PEOPLE.index(match.group(1)) + 2 for match in re.finditer('([' + _KANJI_PEOPLE + '])人' + tail, text)]
+    found += [int(match.group(1)) for match in re.finditer(
+        r'(?<![\d.])(\d{1,2})\s+(?:people|players|participants|workers|agents)\b', text, re.I)]
+    return max((count for count in found if 2 <= count <= MAX_PARTICIPANTS), default=0)
+
+
+COORDINATOR_NOTICE_AT = 4  # work-tool calls of a coordinator, with workers still at work, before it is told once
+
+
 class TurnWorkMixin:
     """Engine mixin; relies on Engine's agents, enqueue, event, log and harness."""
+
+    PEOPLE_ANSWER_SECONDS = 600  # how long the human has to say whether this work may have more workers
+
+    # --- the number of people the request names --------------------------------
+    async def _plan_people(self, run, agent, args):
+        """Before a plan is looked at: the request names more people than this work may create, so the human is asked.
+
+        The limit of workers is the human's setting, and so is the number in the request; which of the two
+        gives way is not for the model to choose. Asked once per work. Approved: the limit of this work (not
+        the setting) is raised to the number named. Not approved, or not answered: the limit stays, the plan
+        is made within it, and the result says so.
+        """
+        if (agent.parent_id is not None or run.get('adaptive_team') or not isinstance(args, dict)
+                or args.get('shape') not in {'turns', 'parallel', 'sequence'} or len(run['pm_agent_ids']) != 1
+                or not self._plan_applies(run, agent)):
+            return
+        named = people_named(run['task'], turns=args['shape'] == 'turns')
+        existing = sum(self.agents[ident].parent_id is not None for ident in run['agent_ids'])
+        if not named or existing + named > MAX_PARTICIPANTS:
+            return
+        state = run.setdefault('_people', {'named': named, 'limit': run['max_workers']})
+        if named <= run['max_workers'] - existing or 'answer' in state:
+            return
+        limit = run['max_workers']
+        try:
+            await self._await_approval(run, agent, 'raise_workers', {'named': named, 'limit': limit, 'to': existing + named},
+                                       timeout=self.PEOPLE_ANSWER_SECONDS)
+        except ValueError as declined:
+            state['answer'] = 'unanswered' if '期限内に応答がありませんでした' in str(declined) else 'declined'
+            self.event(run['id'], agent.id, 'plan', f'依頼文は「{named}人」ですが、作業者の上限は {limit} 人のままです（'
+                       + ('確認に応答がありませんでした' if state['answer'] == 'unanswered' else '上限を上げる確認が却下されました')
+                       + f'）。{limit} 人以内で進め、結果にその旨を書きます')
+            return
+        state['answer'] = 'raised'
+        run['max_workers'] = existing + named
+        self.event(run['id'], agent.id, 'plan', f'人の承認により、この作業の作業者の上限を {limit} 人から {run["max_workers"]} 人に'
+                   '上げました（設定は変わりません）')
+
+    def _plan_people_check(self, run, shape, count, capacity):
+        """The plan has fewer people than the request names although the work may have that many: said once."""
+        state = run.get('_people')
+        if not state:
+            named = people_named(run['task'], turns=shape == 'turns')
+            if not named:
+                return
+            state = run.setdefault('_people', {'named': named, 'limit': run['max_workers']})
+        if count < state['named'] <= capacity and not state.get('told'):
+            state['told'] = True
+            field = 'participants' if shape == 'turns' else 'assignments（担当の数）'
+            raise ValueError(f'依頼文は「{state["named"]}人」です。{field} を {state["named"]} にしてください。'
+                             f'「{state["named"]}人」がこの作業の人数のことでない場合だけ、reason にその理由を書いて、同じ計画をもう一度出してください')
+        state['planned'] = count
+
+    def _people_footer(self, run):
+        state = run.get('_people') or {}
+        if not state.get('planned') or state['planned'] >= state['named']:
+            return ''
+        why = {'declined': f'作業者の上限は {state["limit"]} 人で、上限を上げる確認が却下されたため',
+               'unanswered': f'作業者の上限は {state["limit"]} 人で、上限を上げる確認に応答がなかったため'}.get(
+                   state.get('answer'), 'PM の計画による。理由は PM の計画を確認してください')
+        return (f'\n\n【アプリの確認】依頼文は「{state["named"]}人」ですが、この作業は {state["planned"]} 人で実施しました（{why}）。')
+
+    # --- the coordinator's part, and who watches it ----------------------------
+    def _plan_staffs(self, run, agent):
+        """Delegation is required for this work: the application creates the workers of an accepted plan itself."""
+        return (self._plan_applies(run, agent) and self._orchestration(run['_config'], run)['delegation_level'] == 2
+                and run['max_workers'] > 0 and bool(run['worker_profiles']))
+
+    async def _plan_staff(self, run, agent, args, result):
+        """One worker per assignment of the plan that was just accepted, created by the application.
+
+        Real-machine case: models of the smaller kind declared a plan and then did not create the workers (or
+        kept the work). Where the human requires delegation, hiring is not left to the model: the plan is the
+        coordinator's decision, and the application carries it out, in the order the plan declares.
+        """
+        if not (isinstance(result, dict) and result.get('ok') is True and result.get('shape') in {'parallel', 'sequence'}
+                and self._plan_staffs(run, agent)):
+            return result
+        rows, created, pending, failure = {row['key']: row for row in args['assignments']}, {}, list(args['assignments']), ''
+        while pending and not failure:
+            ready = [row for row in pending if all(dep in created for dep in row.get('depends_on', []))]
+            for row in ready:
+                profile = run['worker_profiles'][len(created) % len(run['worker_profiles'])]
+                task = (f"Your assignment (key {row['key']}) in the coordinator's plan.\nRole: {row['role']}\nGoal: {row['goal']}\n"
+                        f"Deliverable: {row['deliverable']}\nAcceptance: {row['acceptance']}\n"
+                        'Do this assignment only; other parts of the request belong to other workers. Report with finish_work '
+                        'when the deliverable meets the acceptance, and say plainly what you could not do.')
+                try:
+                    spawned = await self.execute_tool(run, agent, 'spawn_worker', {
+                        'role': str(row['role'])[:80], 'task': task, 'profile_id': profile,
+                        **({'depends_on': [created[dep]['agent_id'] for dep in row['depends_on']]} if row.get('depends_on') else {})})
+                except ValueError as exc:
+                    failure = str(exc)[:400]
+                    break
+                created[row['key']] = {'key': row['key'], 'agent_id': spawned['agent_id'], 'name': spawned['name']}
+                pending.remove(row)
+        agent.plan['staffed'] = len(rows)
+        self.event(run['id'], agent.id, 'plan', f'計画どおりに、アプリが作業者 {len(created)} 人を配置しました'
+                   + (f'（{len(pending)} 人は配置できませんでした: {self.redact(failure)[:200]}）' if pending else ''))
+        return {**result, 'workers': list(created.values()),
+                **({'not_created': [row['key'] for row in pending], 'staffing_error': self.redact(failure)} if pending else {}),
+                'next': ('The application created one worker per assignment and started them. Do not create them again, and do '
+                         'not do their assignments yourself. Call wait_for_workers; then check each report against its '
+                         'acceptance with review_worker_report, integrate the results, save the requested files and finish_work.'
+                         + (' The assignments in not_created have no worker: create them with spawn_worker.' if pending else ''))}
+
+    def _coordinator_policy(self, run, agent):
+        """What is the coordinator's part once a plan with assignments is accepted, and what is not."""
+        rows = agent.plan.get('assignments') or []
+        required = self._orchestration(run['_config'], run)['delegation_level'] == 2
+        return ('\nYour accepted plan divides this work among ' + str(len(rows)) + ' workers:\n'
+                + '\n'.join(f"- {row['key']} ({row['role'][:40]}): {row['goal'][:160]}" for row in rows[:16])
+                + '\nYour part as coordinator: answer the workers\' questions; wait for them with wait_for_workers; check each '
+                  'report against its acceptance and accept it or send it back with a specific correction '
+                  '(review_worker_report); resolve contradictions between reports; integrate the accepted results; save the '
+                  'requested files once; report with finish_work.\nNot your part: the research, reading, calculation or '
+                  'drafting that an assignment covers. If a report falls short, send it back; do not redo it yourself. '
+                + ('The application created the workers from this plan.\n' if agent.plan.get('staffed') else
+                   'A step that belongs to no assignment you may do yourself.\n' if not required else '\n'))
+
+    def _coordinator_watch(self, run, agent, name):
+        """A notice for a coordinator that keeps working itself while the workers of its plan have not reported; once.
+
+        The application is the watcher: it counts what the coordinator does, and says so to the coordinator
+        and, in the event list, to the human. It decides nothing about the work.
+        """
+        plan = getattr(agent, 'plan', None)
+        if (agent.parent_id is not None or not plan or plan.get('shape') not in {'parallel', 'sequence'}
+                or name in self._coordination_names() or name in PRE_PLAN_TOOLS or getattr(agent, '_hoard_told', False)
+                or not self._plan_applies(run, agent)):
+            return ''
+        workers, planned = self._owned_workers(run, agent), len(plan.get('assignments') or [])
+        if len(workers) >= planned and all(child.status in {'done', 'stopped'} and not child.pending for child in workers):
+            return ''
+        agent._hoard_calls = getattr(agent, '_hoard_calls', 0) + 1
+        if agent._hoard_calls < COORDINATOR_NOTICE_AT:
+            return ''
+        agent._hoard_told = True
+        missing = planned - len(workers)
+        self.event(run['id'], agent.id, 'plan', f'PM の監視: 計画では {planned} 人に分担しましたが、'
+                   + (f'{missing} 人分の作業者がまだ作られておらず、' if missing > 0 else '作業者の報告がそろう前に、')
+                   + f'PM 自身が作業用のツールを {agent._hoard_calls} 回使っています。分担した作業は担当に任せるよう、PM に伝えました（1 回）')
+        return ('[application notice] Your plan gave this work to ' + str(planned) + ' workers'
+                + (f', {missing} of them not created yet' if missing > 0 else ', and they have not all reported yet')
+                + f'; meanwhile you have used work tools {agent._hoard_calls} times yourself. Do not do an assignment in a '
+                  'worker\'s place. Create a missing worker with spawn_worker; tell a slow or mistaken worker what you need with '
+                  'send_message; otherwise call wait_for_workers. Do yourself only a step that belongs to no assignment.')
 
     # Class-level switch: tests and scripted fixtures that drive tools directly
     # turn it off; the shipped application always requires a plan.
@@ -144,6 +315,8 @@ class TurnWorkMixin:
             return ''
         if agent.plan is None:
             return PLAN_FIRST_POLICY
+        if agent.plan['shape'] in {'parallel', 'sequence'}:
+            return self._coordinator_policy(run, agent)
         return {'turns': TURNS_PM_POLICY, 'solo': SOLO_POLICY}.get(agent.plan['shape'], '')
 
     # --- plan_work --------------------------------------------------------------
@@ -172,6 +345,8 @@ class TurnWorkMixin:
             self.event(run['id'], agent.id, 'plan', '計画: PM が単独で進めます')
             return {'ok': True, 'shape': 'solo', 'next': 'Do the work yourself with the available tools.'}
         assignments = self._plan_assignments(run, agent, shape, args.get('assignments'))
+        self._plan_people_check(run, shape, len(assignments),
+                                run['max_workers'] - sum(self.agents[i].parent_id is not None for i in run['agent_ids']))
         agent.plan = {'shape': shape, 'reason': self.redact(reason)[:500],
                       'assignments': [{key: self.redact(str(row.get(key, '')))[:300] for key in ('key', 'role', 'goal')}
                                       | {'depends_on': list(row.get('depends_on', []))} for row in assignments]}
@@ -230,8 +405,13 @@ class TurnWorkMixin:
             raise ValueError(f'参加者は2〜{MAX_PARTICIPANTS}人です。1人に全手番を任せることはできません')
         capacity = run['max_workers'] - sum(self.agents[i].parent_id is not None for i in run['agent_ids'])
         if count > capacity:
+            if (run.get('_people') or {}).get('answer') in {'declined', 'unanswered'}:
+                # The human was asked and the limit stays: there is nothing left to ask, and the result will say so.
+                raise ValueError(f'この作業の作業者の上限は{capacity}人のままです（人に確認しましたが、上げられませんでした）。'
+                                 f'participants を{capacity}にして進めてください。依頼の人数と違うことは、アプリが結果に書きます')
             raise ValueError(f'この作業の作業者の上限は{capacity}人です（依頼は{count}人）。上限は実行中に変えられません。'
                              f'participants を{capacity}以下にして進めるか、ask_user で人に相談してください')
+        self._plan_people_check(run, 'turns', count, capacity)
         limits = run['_config']['limits']
         if rounds < 1 or count * rounds > MAX_TOTAL_TURNS:
             raise ValueError(f'手番の合計（participants × rounds）は{MAX_TOTAL_TURNS}以下にしてください')

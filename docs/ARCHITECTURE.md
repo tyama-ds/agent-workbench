@@ -887,6 +887,25 @@ the human turned it on (0.1.1.dev61; off by default).
   other. A page that a window read and that links to the file comes first
   (`_browser_from`).
 
+## People named in the request; the plan's workers; the watch (0.1.1.dev100)
+
+- `turn_engine.people_named(task, turns=)` and `TurnWorkMixin._plan_people`
+  (awaited in `execute_tool` before `_plan_work`): approval kind
+  `raise_workers` (`PEOPLE_ANSWER_SECONDS`); `run['_people']` keeps
+  `named`, `limit`, `answer` (raised / declined / unanswered), `told`,
+  `planned`. `_plan_people_check` sends a plan with fewer people back
+  once; `_people_footer` is the first of the result's footers.
+- `_plan_staff` (awaited after `_plan_work`): with delegation level 2,
+  one `spawn_worker` per assignment through `execute_tool`, dependencies
+  first; `agent.plan['staffed']` is the count, which
+  `_delegation_issue` takes as the number required. The result carries
+  `workers` (and `not_created`, `staffing_error` where a hire failed).
+- `_plan_policy` returns `_coordinator_policy` for parallel / sequence.
+- `_coordinator_watch(run, agent, name)` is called where a tool result
+  gets its notices (`coordinator_notice`): work tools are those outside
+  `Engine._coordination_names()` and `PRE_PLAN_TOOLS`;
+  `COORDINATOR_NOTICE_AT`.
+
 ## Table figures against the cited page (0.1.1.dev98)
 
 - `workbench/tablecheck.py` is pure: `tables_of` (tables of a .docx or

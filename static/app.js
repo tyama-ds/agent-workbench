@@ -899,7 +899,7 @@ function requestedPeopleHint() {
   const counts=[...[...text.matchAll(/(\d{1,2})\s*人/g)].map(match=>Number(match[1])),...[...text.matchAll(/([二三四五六七八九十])人/g)].map(match=>kanji.indexOf(match[1])+2)].filter(count=>count>=2&&count<=16);
   const wanted=Math.max(0,...counts),limit=Number(ui.config?.limits?.max_workers??3);
   if(!Number.isInteger(total)||wanted<=total)return '';
-  return `依頼文に「${wanted}人」とあります。この作業の作業者の上限は ${total} 人です。${wanted}人で進めるには上限を ${wanted} 以上にしてください`+(wanted>limit?`（設定の「作業の上限」は ${limit} 人です。先に設定を変更してください）。`:'。');
+  return `依頼文に「${wanted}人」とあります。この作業の作業者の上限は ${total} 人です。${wanted}人で進めるには上限を ${wanted} 以上にしてください`+(wanted>limit?`（設定の「作業の上限」は ${limit} 人です）。`:'。')+'このまま始めた場合は、計画の時点で、この作業に限って上限を上げるかを確認します。';
 }
 function taskOrchestrationIssue() {
   const level=Number($('delegationLevel').value),count=Number($('workersPerPM').value),total=Number($('maxWorkers').value);
@@ -2553,7 +2553,7 @@ async function stopSelectedAgent() {
 // Phase 7: tool-call approval, the team memo and its proposals, and history search.
 // Every model/state string below is untrusted and is placed with textContent only.
 const APPROVAL_MODE_LABELS={ask:'毎回確認',always_allow:'常に許可'};
-const APPROVAL_TOOL_LABELS={python_execute:'Python の実行',run_tests:'テストの実行',selenium_browse:'ブラウザ操作',search_human_check:'検索の「人による確認」（ブラウザーで操作が必要）',fetch_human_check:'ページ取得の「人による確認」',human_fetch:'取得できない PDF を、自分のブラウザーで保存して渡す',screen_view:'画面の閲覧（1 枚撮って、モデルに送る）'};
+const APPROVAL_TOOL_LABELS={python_execute:'Python の実行',run_tests:'テストの実行',selenium_browse:'ブラウザ操作',search_human_check:'検索の「人による確認」（ブラウザーで操作が必要）',fetch_human_check:'ページ取得の「人による確認」',human_fetch:'取得できない PDF を、自分のブラウザーで保存して渡す',raise_workers:'依頼の人数に合わせて、この作業の作業者の上限を上げる',screen_view:'画面の閲覧（1 枚撮って、モデルに送る）'};
 const TEST_CHECK_LABELS={passed:'成功',failed:'失敗あり',missing:'未実行'};
 function searchUseLabel(use){
   const count=key=>Number.isSafeInteger(use?.[key])&&use[key]>0?use[key]:0;
