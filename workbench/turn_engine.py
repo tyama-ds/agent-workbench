@@ -221,7 +221,9 @@ class TurnWorkMixin:
         rows = agent.plan.get('assignments') or []
         required = self._orchestration(run['_config'], run)['delegation_level'] == 2
         return ('\nYour accepted plan divides this work among ' + str(len(rows)) + ' workers:\n'
-                + '\n'.join(f"- {row['key']} ({row['role'][:40]}): {row['goal'][:160]}" for row in rows[:16])
+                # Not cut short without saying so: a goal that was cut in the middle read as a different assignment.
+                + '\n'.join(f"- {row['key']} ({row['role']}): {row['goal']}"
+                            + (' [the rest of this goal is in your plan_work call]' if row.get('goal_cut') else '') for row in rows[:16])
                 + '\nYour part as coordinator: answer the workers\' questions; wait for them with wait_for_workers; check each '
                   'report against its acceptance and accept it or send it back with a specific correction '
                   '(review_worker_report); resolve contradictions between reports; integrate the accepted results; save the '
@@ -348,8 +350,10 @@ class TurnWorkMixin:
         self._plan_people_check(run, shape, len(assignments),
                                 run['max_workers'] - sum(self.agents[i].parent_id is not None for i in run['agent_ids']))
         agent.plan = {'shape': shape, 'reason': self.redact(reason)[:500],
-                      'assignments': [{key: self.redact(str(row.get(key, '')))[:300] for key in ('key', 'role', 'goal')}
-                                      | {'depends_on': list(row.get('depends_on', []))} for row in assignments]}
+                      'assignments': [{key: self.redact(str(row.get(key, '')))[:800] for key in ('key', 'role', 'goal')}
+                                      | {'depends_on': list(row.get('depends_on', []))}
+                                      | ({'goal_cut': True} if len(self.redact(str(row.get('goal', '')))) > 800 else {})
+                                      for row in assignments]}
         self.event(run['id'], agent.id, 'plan', f'計画: {len(assignments)}人に分担（{shape}）')
         return {'ok': True, 'shape': shape, 'assignments': [row['key'] for row in assignments],
                 'next': 'Create one worker per assignment with spawn_worker. Put that assignment\'s goal, deliverable and '

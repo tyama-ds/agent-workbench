@@ -7,6 +7,7 @@ whether the anime pictures are in use.
 """
 import json
 import os
+import re
 from pathlib import Path
 
 DEFAULT = {'face_style': 'auto', 'face_anime': False}
@@ -15,15 +16,19 @@ FACE_STYLES = ('auto', 'flat', 'real', 'anime')
 
 def checked(value) -> dict:
     """The value as it is kept: exactly the known keys, of the known kinds."""
-    if not isinstance(value, dict) or set(value) != set(DEFAULT):
+    # pm_face (the character chosen for the coordinator, a short id) may be given; without it, faces are dealt.
+    if not isinstance(value, dict) or set(value) - {'pm_face'} != set(DEFAULT):
         raise ValueError('preferences: face_style と face_anime が必要です')
+    chosen = value.get('pm_face', '')
+    if not isinstance(chosen, str) or (chosen and re.fullmatch(r'[a-z]{1,24}', chosen) is None):
+        raise ValueError('preferences.pm_face: 顔のキャラクターの ID（英小文字）です')
     if value['face_style'] not in FACE_STYLES:
         raise ValueError('preferences.face_style: auto, flat, real, anime のいずれかです')
     if type(value['face_anime']) is not bool:
         raise ValueError('preferences.face_anime: bool が必要です')
     # The anime pictures are used only where they were ticked: a choice of them without the tick does not stand.
     style = 'auto' if value['face_style'] == 'anime' and not value['face_anime'] else value['face_style']
-    return {'face_style': style, 'face_anime': value['face_anime']}
+    return {'face_style': style, 'face_anime': value['face_anime'], **({'pm_face': chosen} if chosen else {})}
 
 
 class Preferences:

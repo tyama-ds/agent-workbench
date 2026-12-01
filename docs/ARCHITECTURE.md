@@ -887,6 +887,24 @@ the human turned it on (0.1.1.dev61; off by default).
   other. A page that a window read and that links to the file comes first
   (`_browser_from`).
 
+## What stays the same for the Copilot bridge; the coordinator's face (0.1.1.dev104)
+
+- `Engine._live_note(run, profile)`: the live budget note, or `''` for
+  the managed Copilot profile (`providers._copilot_bridge`). The request
+  to the bridge is then the same from call to call except for what was
+  added to the conversation, which is what the bridge's continuation
+  test needs (for_eigyo `copilot-bridge/bridge/session.py`).
+- `Engine._copilot_chats_settle(run)` (from `_run_status` and
+  `stop_run`): for a work of status done, incomplete or stopped with a
+  Copilot agent and no agent in error, once per `model_calls`, a
+  background `CopilotBridgeManager.close_conversations(config, run id +
+  '/')`; only counts come back.
+- `run['pm_face']` (a character id of `personas.CHARACTERS`, or `''`):
+  start payload key `pm_face`, checked with `personas.known`.
+  `personas.order(run_id, first)` and the page's `faceOrder(runId,
+  first)` put that character first and keep the shuffled order of the
+  others. Preferences may carry `pm_face` (optional key).
+
 ## Sizes of the screen's parts; the lines between agents (0.1.1.dev102)
 
 - `preferences.ScreenLayout` (`ui-layout.json`, `checked_layout`): the

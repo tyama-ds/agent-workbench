@@ -34,7 +34,7 @@ from .dependencies import WorkerDependenciesMixin, DependencyBlocked
 from .hierarchy import AgentHierarchyMixin, UnitChanged
 from .questions import QuestionFallbackMixin
 from .providers import (ProviderClient, ProviderContextOverflowError, ProviderError, ProviderOutputLimitError,
-                        ProviderTimeoutError)
+                        ProviderTimeoutError, _copilot_bridge as copilot_bridge_profile)
 from .python_runner import execute_python
 from .selenium_runner import execute_fetch, execute_page, execute_selenium
 from .browser_search import SearchCache, SearchChallenge
@@ -494,6 +494,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         self.memo = MemoStore(settings.directory)
         self.preferences = Preferences(settings.directory)  # how the human likes the screen to look
         self.layout = ScreenLayout(settings.directory)       # which parts of the screen are fixed, free or put away
+        self._copilot_closing = set()                        # requests to the bridge to delete a finished work's chats
         # Search results kept for a few hours across runs, and this PC's hourly search count.
         self.search_cache = SearchCache(settings.directory / 'search-cache.json')
         # World Bank indicator files, kept for a day so statistics cost one small download per indicator.
@@ -902,6 +903,18 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
             {'budget': self._budget_snapshot(run), 'auto_collaborations': run['auto_collaborations']},
             separators=(',', ':')))
 
+    def _live_note(self, run, profile):
+        """The live budget note for this request; none for the Copilot bridge.
+
+        Real-machine case: on the Copilot route the note has no slot of its own and went into the instructions.
+        Its numbers change with every call, so the bridge, which continues a Copilot conversation only while what
+        it was sent before still stands, saw another conversation each time: a new chat window for every call,
+        with the history sent again cut down to what the limit left. Copilot did not know what it had done, and
+        repeated it. The budget is enforced by the application either way; the notices at 80 per cent and before
+        the last call, and list_team, still tell it.
+        """
+        return '' if copilot_bridge_profile(profile) else self._live_budget_note(run)
+
     def _budget_notice(self, run, agent):
         """One-time notice per agent once any shared budget passes 80%."""
         if getattr(agent, '_budget_notice_sent', False):
@@ -1050,8 +1063,10 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                 '保存済み設定のパスを確認し、現在のPCに合わせて保存してから作業を開始してください。', field='settings')
         if len(self.runs) >= 20:
             raise AdmissionError('engine_unavailable', '実行履歴が1起動20作業の上限に達しました。必要な報告・保存記録を .txt 保存し、すべての作業完了後にサーバーを再起動してください。再起動後も保存済み履歴は閲覧専用で残ります。今回のみ入力した API キーは引き継ぎません。明示的に暗号化保存したキーは同じ Windows ユーザーで引き継ぎます')
-        if not isinstance(payload, dict) or set(payload) - {'task', 'pm_profile', 'pm_profiles', 'worker_profiles', 'max_workers', 'delegation_level', 'workers_per_pm', 'max_delegation_depth', 'ordered_reference', 'adaptive_team', 'approval_mode', 'browser_fetch', 'python', 'review', 'browser_operation', 'screen_view', 'persona', 'human_fetch'}:
+        if not isinstance(payload, dict) or set(payload) - {'task', 'pm_profile', 'pm_profiles', 'worker_profiles', 'max_workers', 'delegation_level', 'workers_per_pm', 'max_delegation_depth', 'ordered_reference', 'adaptive_team', 'approval_mode', 'browser_fetch', 'python', 'review', 'browser_operation', 'screen_view', 'persona', 'human_fetch', 'pm_face'}:
             raise AdmissionError('invalid_payload', '実行設定が不正です')
+        if payload.get('pm_face') not in (None, '') and not personas.known(payload['pm_face']):
+            raise AdmissionError('invalid_pm_face', 'pm_face は顔のキャラクターの ID です。', field='pm_face')
         if type(payload.get('persona', True)) is not bool:
             raise AdmissionError('invalid_persona', 'persona は真偽値です。', field='persona')
         if type(payload.get('screen_view', False)) is not bool:
@@ -1300,6 +1315,8 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                'screen_view': payload.get('screen_view') is True,
                # Agents speak in the manner of the character the screen shows them as (wording only; the default).
                'persona': bool(payload.get('persona', type(self).persona_default)),
+               # The face the human chose for the coordinator on the start screen ('' = dealt like the others).
+               'pm_face': payload.get('pm_face') or '',
                # A reviewer that took no part in the work reads the saved files before the coordinator finishes
                # (the default; the start screen can turn it off for one piece of work). A team formed by the
                # application has its own independent reviewer.
@@ -2312,7 +2329,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         # Work with fixed wording keeps it: ordered work, turn-taking, and both kinds of reviewer (their verdicts are parsed).
         if self._ordered_for(run, agent) or getattr(agent, '_reviewer', False) or self._formation_reviewer(run, agent):
             return ''
-        return personas.policy(run['id'], run['agent_ids'].index(agent.id))
+        return personas.policy(run['id'], run['agent_ids'].index(agent.id), run.get('pm_face') or '')
 
     def _contextual_team_tool(self, run, agent, tool):
         """One provider/validation contract without enlarging unrelated requests."""
@@ -2676,7 +2693,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                     # Measure this final observation once and send these exact
                     # system bytes; charging this work call must not rebuild it.
                     system = self._policy(run, agent)
-                    profile['_live_note'] = self._live_budget_note(run)
+                    profile['_live_note'] = self._live_note(run, profile)
                     messages = self._ordered_provider_messages(run, agent, observe=True)
                     ratio, agent.context_chars, agent.context_token_estimate = pressure(
                         profile, messages, tools, system, limits)
@@ -3133,6 +3150,40 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         return next((self.agents[ident] for ident in run['pm_agent_ids']
                      if self.agents[ident].status == 'error' and self.agents[ident].stop_reason in PROVIDER_FATAL_REASONS), None)
 
+    def _copilot_chats_settle(self, run):
+        """A work that ended or was stopped: have the bridge delete its Copilot chats. Not after an error.
+
+        The human's words: so many sessions are opened that the chats on Copilot's side should be deleted when a
+        task ends or is stopped; where it ended in an error they are kept, for the analysis of the error.
+        """
+        if self.closed or run['status'] not in {'done', 'incomplete', 'stopped'}:
+            return
+        agents = [self.agents[ident] for ident in run['agent_ids']]
+        if (not any(agent.profile_id == COPILOT_PROFILE_ID for agent in agents)
+                or run.get('_copilot_closed') == run['model_calls']
+                or any(agent.status == 'error' or agent.last_error for agent in agents)):
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return    # looked at outside the event loop (a script, a test): nothing is asked of the bridge
+        run['_copilot_closed'] = run['model_calls']    # once for what was said so far; a later turn is settled again
+        task = loop.create_task(self._copilot_chats_close(run))
+        self._copilot_closing.add(task)
+        task.add_done_callback(self._copilot_closing.discard)
+
+    async def _copilot_chats_close(self, run):
+        try:
+            result = await self.copilot_bridge.close_conversations(run['_config'].get('copilot_agent'), run['id'] + '/')
+        except Exception:  # noqa: BLE001 - tidying up never fails the work
+            return
+        if not result or not (result['deleted'] or result['not_deleted']) or self.closed:
+            return
+        lead = self.agents.get((run.get('pm_agent_ids') or run['agent_ids'])[0])
+        if lead is not None:
+            self.log(lead, 'notice', f"Copilot 側の会話を片づけました: 削除 {result['deleted']} 件"
+                     + (f"、削除できず {result['not_deleted']} 件（Copilot の画面に残っています）" if result['not_deleted'] else ''))
+
     def _run_status(self, run):
         if run['status'] in {'stopped', 'stopping'}:
             return
@@ -3166,6 +3217,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         else:
             run.pop('_budget_finished_at', None)
         self._persist_run(run['id'])
+        self._copilot_chats_settle(run)
 
     def _mail_event(self, actor, metadata, body, *, consumed=False):
         """Keep a truthful delivery record even if ordinary event logging fails."""
@@ -4523,6 +4575,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
             self._release(self.agents[i])
         run['status'] = 'stopped'
         run.setdefault('_budget_finished_at', time.time())
+        self._copilot_chats_settle(run)
         self.event(run['id'], '', 'stopped', 'チームを停止しました')
 
     async def close(self):
