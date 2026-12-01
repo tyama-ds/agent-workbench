@@ -150,10 +150,14 @@ def interactive_options(options):
     print('Optional network settings. Blank keeps existing pip/environment settings, including entries saved earlier for this folder.')
     print('Use values supplied by IT. Do not enter a username/password or a PAC URL.')
 
-    def prompt(message):
+    def prompt(message, *, optional=False):
         try:
             value = input(message).strip()
-        except (EOFError, KeyboardInterrupt):
+        except EOFError:
+            if optional:
+                return ''    # input that ends after the two entries (a script that feeds them) means "this time only"
+            raise SetupCancelled from None
+        except KeyboardInterrupt:
             raise SetupCancelled from None
         # Explorer Copy as path surrounds local filenames with quotes. Input
         # remains Python data; it is never sent through cmd, and kept only where the human answers "y" below.
@@ -176,7 +180,8 @@ def interactive_options(options):
                 pass
     if typed and not options.save_network and not options.check:
         # Asked only where something usable was typed: without it, every update would ask for the same entries again.
-        answer = prompt('Keep these entries for later updates of this folder? Type y to save them in .venv, or Enter for this time only: ')
+        answer = prompt('Keep these entries for later updates of this folder? Type y to save them in .venv, or Enter for this time only: ',
+                        optional=True)
         options.save_network = answer.lower() in ('y', 'yes')
     return options
 

@@ -264,3 +264,16 @@ def test_update_asks_like_setup_when_double_clicked():
     assert '"%~dp0scripts\\update_workbench.py" %workbench_interactive% %*' in batch
     assert batch.count('\r\n') == batch.count('\n')                      # Windows line endings throughout
     assert 'timed out' in setup.STAGES['dependencies'][1] and 'enter the proxy URL when asked' in setup.STAGES['dependencies'][1]
+
+
+def test_input_that_ends_after_the_two_entries_is_this_time_only_and_ctrl_c_still_cancels(project, monkeypatch, capsys):
+    """Windows CI case: a real Setup.bat fed exactly the proxy and the CA file (as scripts do) was cancelled at the
+    new question. The question is optional: where the input has ended, the entries are used for this run only."""
+    with_environment(project)
+    code, prompts, calls = run_main(monkeypatch, project, ['http://proxy.example:8080', '', EOFError()], '--interactive')
+    assert code == 0 and len(prompts) == 3 and not settings(project).exists()
+    assert dependency(calls)[dependency(calls).index('--proxy') + 1] == 'http://proxy.example:8080'
+    monkeypatch.undo()
+    code, prompts, calls = run_main(monkeypatch, project, ['http://proxy.example:8080', '', KeyboardInterrupt()], '--interactive')
+    assert code == 1 and calls == [] and not settings(project).exists()
+    assert 'Setup cancelled before installation' in capsys.readouterr().err

@@ -29,6 +29,10 @@ overview keeps only the latest head’s checks; archived claims retain their ori
     file that Setup did not write is left alone; a path the system's
     code page cannot write is used for that run only. `--save-network`
     asks for the same on the command line.
+  - Input that ends after the two entries (a script that feeds exactly
+    the proxy and the CA file, as the batch-file tests on Windows do)
+    answers the new question with "this time only"; it does not cancel
+    the setup. Ctrl+C there cancels, as at the other questions.
   - The failure text of the dependency step, and of Update, says that a
     timed-out connection usually means the proxy is needed, and what to
     do.
