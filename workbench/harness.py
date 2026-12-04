@@ -928,6 +928,19 @@ def _schema(properties: dict, required=()) -> dict:
     return {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
 
 
+def _group_words(group, depth=0):
+    """The texts of the shapes inside a group of a slide (groups inside it too), without the empty ones."""
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+    words = []
+    for shape in group.shapes:
+        if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+            if depth < 8:
+                words += _group_words(shape, depth + 1)
+        elif shape.has_text_frame and shape.text_frame.text.strip():
+            words.append(shape.text_frame.text)
+    return words
+
+
 class ToolExecutor:
     def __init__(self, harness: PathHarness):
         self.harness = harness
@@ -1372,6 +1385,7 @@ class ToolExecutor:
 
     def _pptx(self, name: str, args: dict) -> dict:
         from pptx import Presentation
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
         path = args["path"]
         _office_kind(path, ".pptx")
         source = None if name == "pptx_write" else (self._load_for_edit(args, ".pptx") if name == "pptx_edit" else self._load(path, ".pptx"))
@@ -1387,6 +1401,12 @@ class ToolExecutor:
                         shapes.append({"shape": j, "paragraphs": [paragraph.text for paragraph in shape.text_frame.paragraphs]})
                     elif shape.has_table:
                         shapes.append({"shape": j, "table": [[cell.text for cell in row.cells] for row in shape.table.rows]})
+                    elif shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+                        # A drawing: the words inside it, in the order they are drawn. They are read only;
+                        # pptx_edit changes the text of a shape that stands on the slide itself.
+                        words = _group_words(shape)
+                        if words:
+                            shapes.append({"shape": j, "group": words})
                     elif getattr(shape, "has_chart", False):
                         # The numbers a chart shows, so that a reader of the file can check them.
                         plot = shape.chart.plots[0]

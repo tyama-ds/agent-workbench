@@ -49,6 +49,10 @@ shapes. Done in three steps, all in this version.
     work, not to the Copilot connection (text only) nor to read-only
     agents; a connection that turns the picture away is told once and
     goes on by `pptx_read` and `to_fix`.
+- `pptx_read` returns the words inside a group (`{"shape": n, "group":
+  [...]}`), so a model that takes no picture can still check the text of
+  a drawing it made. They are read only: `pptx_edit` changes the text of
+  shapes that stand on the slide itself.
 - Checked here by converting the written files with LibreOffice and
   comparing with the application's own picture. Not verified: the look
   in PowerPoint itself (free forms, turned connectors, see-through and

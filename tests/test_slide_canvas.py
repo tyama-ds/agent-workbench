@@ -384,6 +384,17 @@ async def test_the_file_tool_draws_a_slide_and_keeps_the_picture_for_its_caller(
     assert len(tools.pictures) == 8
     read = await tools.execute('pptx_read', {'path': path})
     assert read['slides'][0]['shapes'][-1]['paragraphs'] == ['A']
+    # The words inside a drawing are read too, so a model that takes no picture can check what it drew.
+    nested = '<svg viewBox="0 0 100 100"><rect width="100" height="100"/><text x="10" y="20">sun</text><g><text x="10" y="60">hill</text></g></svg>'
+    await tools.execute('pptx_write', {'path': str(tmp_path / 'drawn.pptx'), 'expected_sha256': 'missing', 'slides': [
+        {'title': 'D', 'layout': 'canvas', 'shapes': [{'type': 'svg', 'svg': SVG}, {'type': 'group', 'shapes': [
+            {'type': 'rect', 'x': 1200, 'y': 300, 'w': 200, 'h': 100, 'text': 'box'}, {'type': 'svg', 'x': 1200, 'y': 500, 'w': 200, 'h': 200, 'svg': nested}]},
+            {'type': 'svg', 'x': 0, 'y': 700, 'w': 100, 'h': 100, 'svg': '<svg viewBox="0 0 9 9"><rect width="9" height="9"/></svg>'}]}]})
+    drawn_shapes = (await tools.execute('pptx_read', {'path': str(tmp_path / 'drawn.pptx')}))['slides'][0]['shapes']
+    assert [row['group'] for row in drawn_shapes if 'group' in row] == [['House'], ['box', 'sun', 'hill']]      # a drawing without words is not listed
+    with pytest.raises(HarnessError, match='Selected shape has no text frame'):
+        await tools.execute('pptx_edit', {'path': str(tmp_path / 'drawn.pptx'), 'expected_sha256': (await tools.execute('pptx_read', {'path': str(tmp_path / 'drawn.pptx')}))['sha256'],
+                                          'operations': [{'slide': 0, 'shape': next(row['shape'] for row in drawn_shapes if 'group' in row), 'paragraph': 0, 'text': 'x'}]})
 
 
 def test_each_kind_of_model_connection_is_told_that_the_picture_is_a_slide():

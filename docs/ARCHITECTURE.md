@@ -1284,6 +1284,9 @@ the save result. The engine shows the long form of `pptx_write` and
   looked up by family among those installed (`_FAMILIES`). Pillow is
   not a new package: python-pptx requires it, and it is pinned in
   `requirements.lock`.
+- `pptx_read` lists a group as `{"shape": n, "group": [...]}` with the
+  texts of the shapes inside it (`harness._group_words`); the numbering
+  of the slide's own shapes, which `pptx_edit` goes by, is unchanged.
 - `ToolExecutor.slide_picture` (tool `pptx_view`) keeps the PNG in
   `ToolExecutor.pictures` under a one-time id; `Engine._slide_view_attach`
   takes it from there into `agent._screen` with `kind: 'slide'`, the
