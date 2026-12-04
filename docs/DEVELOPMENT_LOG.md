@@ -4,6 +4,58 @@ Historical PR handoff evidence, source/run/artifact links and exact snapshot pro
 are available in the [verification evidence index](evidence/README.md). The current PR
 overview keeps only the latest head’s checks; archived claims retain their original scope.
 
+## 0.1.1.dev106 — Shapes placed freely on a slide, drawings, and a picture of the slide (2026-12-04)
+
+Request: place shapes finely on a slide, up to drawing a picture with
+shapes. Done in three steps, all in this version.
+
+- **A canvas slide** (`"layout": "canvas"`, or any slide with `shapes`).
+  The slide is 1600 x 900 units (4:3: 1200 x 900); a shape is given with
+  its type, its place (`x`, `y`, `w`, `h`) and its look (fill, line,
+  opacity, gradient, rotation, text). 23 named shapes, text, lines,
+  connectors that are fixed to the shapes they join, polygons, polylines
+  and paths with curves. A model that cannot see the slide does not have
+  to work out coordinates: `row`, `column` and `grid` share out a box
+  among their shapes, and `flow` lays out a process from its nodes and
+  edges alone (layers, branches side by side, an edge that goes back
+  routed round the outside). `workbench/drawing.py`.
+- **What is wrong is named.** The result of `pptx_write` gets `to_fix`:
+  a shape outside the slide (by how much), a shape over the title, two
+  shapes with text that overlap, text hidden behind a later shape, text
+  that does not fit even at 9 pt, text hard to read on its fill. Text is
+  set at the largest size that fits its shape, with Latin words kept
+  whole, and its colour is chosen against the fill when none is given.
+- **A drawing as SVG** (`{"type": "svg", "svg": "<svg ...>"}`) becomes a
+  group of shapes of the presentation format itself, so each part can be
+  selected and changed in PowerPoint: rect, circle, ellipse, line,
+  polyline, polygon, path (every command, arcs included), text, groups,
+  `use`, transforms, classes and `style`, gradients, opacity, dashes,
+  arrow markers. The text is read as XML and nothing else: a document
+  type or an entity is refused, nothing is fetched, and what cannot be
+  shown as shapes (images, scripts, filters) is left out and named in
+  `adjusted`. At most 400 shapes and 200,000 characters.
+- **A picture of a slide, drawn by the application** (no PowerPoint, no
+  other program): `workbench/slideview.py` reads the file and draws
+  shapes, text, tables, charts and groups with Pillow, 1280 pixels wide,
+  optionally with the canvas's grid over it.
+  - On the screen: a 「プレビュー」 button beside each saved `.pptx` in
+    the deliverables opens the deck slide by slide
+    (`GET /api/runs/{id}/slide-picture`). The request names a file of
+    that run's saved files, never a path; nothing is kept in the browser.
+  - For a model: the tool `pptx_view({path, slide, grid?})`. The picture
+    goes beside the result the way the screen picture does (not into the
+    conversation, the log, the history or a file), at most 40 times in
+    one piece of work. It is offered only while slides are part of the
+    work, not to the Copilot connection (text only) nor to read-only
+    agents; a connection that turns the picture away is told once and
+    goes on by `pptx_read` and `to_fix`.
+- Checked here by converting the written files with LibreOffice and
+  comparing with the application's own picture. Not verified: the look
+  in PowerPoint itself (free forms, turned connectors, see-through and
+  gradient fills are written by hand in the file's XML), text widths
+  with the fonts of a Windows machine, a model with vision using
+  `pptx_view`, and the preview dialog in a real browser.
+
 ## 0.1.1.dev105 — A Copilot bridge failure says its reason on the screen (2026-12-04)
 
 Real-machine report: with Copilot as the coordinator the bridge said it

@@ -3335,9 +3335,39 @@ function renderDeliverables(run) {
   const row=(label,...items)=>{const line=element('div','deliverable-row');line.append(element('strong','',label));const body=element('div','deliverable-items');body.append(...items);line.appendChild(body);content.appendChild(line);};
   if(expected.length)row('依頼されたファイル',...expected.map(name=>element('p',missing.has(name)?'deliverable missing':'deliverable saved',`${missing.has(name)?'未保存':'保存済み'}: ${name.slice(0,120)}`)));
   if(files.length)row('保存されたファイル',...files.map(file=>{
-    const item=element('p','deliverable-file');item.append(element('span','deliverable-name',text(file.name).slice(0,120)),element('span','deliverable-by',text(file.by)?`（${text(file.by).slice(0,60)}）`:''),element('span','deliverable-path',text(file.path).slice(0,400)));return item;}));
+    const item=element('p','deliverable-file');item.append(element('span','deliverable-name',text(file.name).slice(0,120)),element('span','deliverable-by',text(file.by)?`（${text(file.by).slice(0,60)}）`:''));
+    if(/\.pptx$/i.test(text(file.name))){const view=element('button','button minor deliverable-preview','プレビュー');view.type='button';view.dataset.focusKey=`slide-preview:${run.id}:${text(file.name)}`;view.addEventListener('click',()=>openSlidePreview(run.id,text(file.name)));item.appendChild(view);}
+    item.appendChild(element('span','deliverable-path',text(file.path).slice(0,400)));return item;}));
   if(review)row('提出前のレビュー',element('p',`deliverable review-${review}`,REVIEW_STATE_LABELS[review]+(resaved.length?` · 指摘のあとに保存し直されたファイル: ${resaved.map(name=>name.slice(0,60)).join('、')}`:'')));
   if(tests)row('テスト',element('p','deliverable',tests));
+}
+// A picture of a saved deck, one slide at a time. The server draws it from the file; nothing is kept in the page
+// but the slide being shown.
+function openSlidePreview(runId,name) {
+  ui.slidePreview={runId,name,slide:1,slides:0,generation:(ui.slidePreview?.generation||0)};
+  $('slidePreviewTitle').textContent=`スライドのプレビュー: ${name.slice(0,80)}`;$('slidePreviewImage').hidden=true;$('slidePreviewImage').removeAttribute('src');
+  if(!$('slidePreviewDialog').open)$('slidePreviewDialog').showModal();
+  void loadSlidePreview();
+}
+async function loadSlidePreview() {
+  const view=ui.slidePreview;if(!view)return;const generation=++view.generation,image=$('slidePreviewImage'),status=$('slidePreviewStatus');
+  status.textContent='描いています…';$('slidePreviewPrev').disabled=$('slidePreviewNext').disabled=true;
+  try {
+    const result=await api(`/api/runs/${encodeURIComponent(view.runId)}/slide-picture?name=${encodeURIComponent(view.name)}&slide=${view.slide}&grid=${$('slidePreviewGrid').checked?1:0}`);
+    if(ui.slidePreview!==view||generation!==view.generation)return;
+    view.slides=Number.isInteger(result.slides)?result.slides:0;
+    if(typeof result.png==='string'&&/^[A-Za-z0-9+/=]+$/.test(result.png)){image.src=`data:image/png;base64,${result.png}`;image.alt=`${view.name} の ${view.slide} 枚目`;image.hidden=false;}
+    status.textContent=result.shapes_not_drawn?`描けなかった図形が ${result.shapes_not_drawn} 個あります。`:'';
+  } catch(error) {
+    if(ui.slidePreview!==view||generation!==view.generation)return;
+    image.hidden=true;status.textContent=error.message||'プレビューを取得できませんでした。';
+  }
+  $('slidePreviewCount').textContent=view.slides?`${view.slide} / ${view.slides}`:'';
+  $('slidePreviewPrev').disabled=view.slide<=1;$('slidePreviewNext').disabled=!view.slides||view.slide>=view.slides;
+}
+function stepSlidePreview(step) {
+  const view=ui.slidePreview;if(!view||!view.slides)return;
+  const next=Math.min(view.slides,Math.max(1,view.slide+step));if(next===view.slide)return;view.slide=next;void loadSlidePreview();
 }
 function renderCoordinationMonitor(run,agents) {
   const panel=$('coordinationMonitor');if(!panel)return;panel.hidden=!run;if(!run)return;
@@ -3541,6 +3571,9 @@ async function initialize() {
   $('approvalFileInput').addEventListener('change',()=>renderApproval(getAgent()));$('approvalFileSend').addEventListener('click',()=>void sendApprovalFile());
   $('approvalQueue').addEventListener('click',openNextApproval);
   $('memoProposalNotice').addEventListener('click',openMemoProposals);$('closeMemoProposals').addEventListener('click',()=>$('memoProposalDialog').close());
+  $('closeSlidePreview').addEventListener('click',()=>$('slidePreviewDialog').close());$('slidePreviewPrev').addEventListener('click',()=>stepSlidePreview(-1));$('slidePreviewNext').addEventListener('click',()=>stepSlidePreview(1));$('slidePreviewGrid').addEventListener('change',()=>void loadSlidePreview());
+  $('slidePreviewDialog').addEventListener('keydown',event=>{if(event.key==='ArrowLeft'){event.preventDefault();stepSlidePreview(-1);}else if(event.key==='ArrowRight'){event.preventDefault();stepSlidePreview(1);}});
+  $('slidePreviewDialog').addEventListener('close',()=>{ui.slidePreview=null;$('slidePreviewImage').removeAttribute('src');$('slidePreviewImage').hidden=true;});
   $('historySearchForm').addEventListener('submit',searchHistory);
   $('settingsForm').addEventListener('invalid',event=>{const card=event.target.closest('.profile-editor');if(card&&card.querySelector('.profile-content').hidden)card.querySelector('[data-readonly]').click();},true);
   $('addProfile').addEventListener('click',()=>{const indexes=[...$('profilesEditor').children].map(node=>Number(node.dataset.index));const index=Math.max(-1,...indexes)+1;appendProfile({id:`profile-${index+1}`,label:'新しいプロファイル',kind:'local',base_url:'http://127.0.0.1:11434/v1',model:'',api_key_env:'',proxy_url:'',enabled:true,request_timeout_seconds:180,context_window_tokens:0},index,true,false);refreshFallbackChoices();markSettingsDirty();});
