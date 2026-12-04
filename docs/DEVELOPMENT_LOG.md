@@ -4,6 +4,41 @@ Historical PR handoff evidence, source/run/artifact links and exact snapshot pro
 are available in the [verification evidence index](evidence/README.md). The current PR
 overview keeps only the latest head’s checks; archived claims retain their original scope.
 
+## 0.1.1.dev105 — A Copilot bridge failure says its reason on the screen (2026-12-04)
+
+Real-machine report: with Copilot as the coordinator the bridge said it
+could not find the input box (`#m365-chat-editor-target-element`); and
+with the previous version, nearly every exchange refreshed the Copilot
+chat, so the talk was not carried over.
+
+- The reason for a bridge failure was only in the bridge's console,
+  which nobody sees when the application starts the bridge itself. The
+  body of a failed request stays withheld, as for every provider; the
+  bridge (copilot-bridge 0.1.2) now puts a short word into `error.code`,
+  and the application puts it into words for the Copilot route
+  (`COPILOT_BRIDGE_HINTS`): sign-in needed, the window is not on the
+  chat page, no input box on the page, Edge cannot be started, no free
+  window. The failure line now reads `Copilot Agent: 503
+  sign_in_required（…）` instead of `Local: 503 server_error`. Another
+  Local connection that sends the same word gets no Copilot advice.
+- The refreshing itself was two faults of the bridge, found by running
+  this engine against the bridge's code with a stand-in for the Copilot
+  window (`tests/test_copilot_bridge_end_to_end.py`, skipped where the
+  bridge's folder is not beside this repository):
+  - two windows for three conversations (the coordinator and two
+    workers): each took the window from another, and came back to a new
+    chat. The bridge now opens windows up to `max_windows` (6);
+  - the instructions of this route are about 25,000 characters and one
+    line of them changes as the work goes on (the team, the list of
+    operations). dev104's bridge answered that by sending all of them
+    again, in two posts. It now sends the changed items only (256
+    characters for a worker that joined).
+  Measured with that script: 23 exchanges, 3 chats (one for each
+  conversation), no instructions sent twice. Before, with the same
+  script: 5 chats, and the instructions in full again at each change.
+- Nothing in what this application sends was changed. Not verified on
+  the real machine: all of the above with the real Copilot page.
+
 ## 0.1.1.dev104 — The Copilot route no longer starts a new conversation with every call; the coordinator's face can be chosen (2026-12-02)
 
 Real-machine report: with the Copilot bridge the work went round in a

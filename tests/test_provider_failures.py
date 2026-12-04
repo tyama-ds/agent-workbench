@@ -158,6 +158,35 @@ async def test_a_temporary_failure_says_which_try_comes_next_and_when(tmp_path, 
         await engine.close()
 
 
+@pytest.mark.parametrize('code, said', [
+    ('sign_in_required', 'Copilot のサインインが必要です'),
+    ('not_chat_page', 'Copilot 用の Edge のウインドウが、Copilot のチャット画面を開いていません'),
+    ('editor_missing', 'Copilot の画面に入力欄が見つかりません'),
+    ('edge_start_failed', 'Copilot 用の Edge を起動できません'),
+    ('no_free_window', 'Copilot のウインドウに空きがありません'),
+])
+def test_the_copilot_bridge_reason_is_put_into_words(code, said):
+    """Real-machine case: with Copilot as the coordinator the bridge could not find the input box. The reason
+    was only in the bridge's console; the screen said 503."""
+    copilot = dict(id='copilot-agent', _copilot_agent=True, kind='local', label='Copilot Agent')
+    failure = ProviderError('Provider returned HTTP 503; response body withheld', status=503, retryable=True, code=code)
+    text = engine_module.Engine._provider_failure_text(copilot, failure)
+    assert text.startswith(f'Copilot Agent: 503 {code}（{said}') and text.endswith('[モデル接続: Copilot Agent]')
+    # Another local connection that happens to send the same word gets no Copilot advice.
+    other = engine_module.Engine._provider_failure_text(dict(id='lm', kind='local', label='LM'), failure)
+    assert other == f'Local: 503 {code} [モデル接続: LM]'
+    # A word the bridge does not define is shown as it is.
+    unknown = ProviderError('x', status=503, retryable=True, code='server_error')
+    assert engine_module.Engine._provider_failure_text(copilot, unknown) == 'Copilot Agent: 503 server_error [モデル接続: Copilot Agent]'
+
+
+def test_the_bridge_reason_word_is_read_from_its_error_body():
+    body = json.dumps({'error': {'message': 'w0: 入力欄が見つかりません。', 'type': 'server_error',
+                                 'code': 'sign_in_required'}}).encode()
+    assert error_code(body) == 'sign_in_required'
+    assert error_code(json.dumps({'error': {'message': 'x', 'type': 'server_error', 'code': 503}}).encode()) == 'server_error'
+
+
 def test_the_page_names_the_reason_and_the_time_to_the_next_try():
     check(r'''
 assert.equal(REASON_LABELS.provider_quota,'停止（API のクレジット・利用枠切れ）');
