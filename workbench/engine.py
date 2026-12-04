@@ -137,6 +137,19 @@ PROVIDER_FATAL_HINTS = {
     'model': 'モデルまたは接続先が見つかりません。設定の「モデル接続」でモデル名と接続先 URL を確認してください',
     'permission': 'この API キーには、このモデルを使う権限がありません。プロバイダーの管理画面で権限を確認してください',
 }
+# The managed Copilot bridge says why it could not answer with a short word (its error.code). Its message stays
+# withheld like every provider's, so the screen had only "503"; the reason was in a console nobody sees.
+COPILOT_BRIDGE_HINTS = {
+    'sign_in_required': 'Copilot のサインインが必要です。Copilot 用に開いている Edge のウインドウでサインインしてください'
+                        '（ウインドウごとに 1 回）',
+    'not_chat_page': 'Copilot 用の Edge のウインドウが、Copilot のチャット画面を開いていません。ウインドウを確かめ、'
+                     'copilot-bridge の config.json の chat_url を確認してください',
+    'editor_missing': 'Copilot の画面に入力欄が見つかりません。画面の作りが変わったか、案内が出ています。Edge のウインドウを'
+                      '確かめ、copilot-bridge の README「動かなくなったとき」を見てください',
+    'edge_start_failed': 'Copilot 用の Edge を起動できません。Edge ドライバー（msedgedriver）と Edge の版を確認してください',
+    'no_free_window': 'Copilot のウインドウに空きがありません。copilot-bridge の windows を、Copilot を使う担当の人数以上に'
+                      'してください',
+}
 PROVIDER_FATAL_REASONS = frozenset('provider_' + kind for kind in PROVIDER_FATAL_HINTS)
 PROVIDER_NAMES = {'openai': 'OpenAI', 'anthropic': 'Anthropic', 'local': 'Local'}
 PROBED_WINDOW_ALLOWANCE = 2  # estimated bytes per real token for a probed Local window
@@ -3136,13 +3149,15 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
 
         Real-machine case: "Provider reported an error during the stream; response body withheld" was all the
         screen had, for an account whose credit was used up. The body stays withheld; its code is a short token.
+        The managed Copilot bridge names its own reasons that way (sign-in needed, no input box on the page).
         """
         if not (exc.status or exc.code or exc.fatal):
             return ''
-        name = PROVIDER_NAMES.get(profile.get('kind'), str(profile.get('kind') or 'モデル接続'))
+        bridge = copilot_bridge_profile(profile)
+        name = 'Copilot Agent' if bridge else PROVIDER_NAMES.get(profile.get('kind'), str(profile.get('kind') or 'モデル接続'))
         label = str(profile.get('label') or profile.get('id') or '')
         what = ' '.join(str(part) for part in (exc.status, exc.code) if part) or 'エラー'
-        hint = PROVIDER_FATAL_HINTS.get(exc.fatal, '')
+        hint = PROVIDER_FATAL_HINTS.get(exc.fatal, '') or (COPILOT_BRIDGE_HINTS.get(exc.code, '') if bridge else '')
         return f'{name}: {what}' + (f'（{hint}）' if hint else '') + (f' [モデル接続: {label}]' if label else '')
 
     def _provider_fatal(self, run):

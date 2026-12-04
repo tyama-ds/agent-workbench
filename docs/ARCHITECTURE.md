@@ -887,6 +887,22 @@ the human turned it on (0.1.1.dev61; off by default).
   other. A page that a window read and that links to the file comes first
   (`_browser_from`).
 
+## Why the Copilot bridge failed, on the screen (0.1.1.dev105)
+
+- The body of a failed request is withheld for every provider. The
+  bridge (copilot-bridge 0.1.2) names its reason in `error.code`;
+  `providers.error_code` already reads that as a short token.
+- `Engine._provider_failure_text` names the managed Copilot profile
+  "Copilot Agent" and, for it only, adds the words of
+  `COPILOT_BRIDGE_HINTS` for `sign_in_required`, `not_chat_page`,
+  `editor_missing`, `edge_start_failed` and `no_free_window`. These
+  failures are HTTP 503 and are tried again as before, so a human who
+  signs in meanwhile lets the same call go through.
+- `tests/test_copilot_bridge_end_to_end.py` runs the engine against the
+  bridge's own code (its stand-in backend) where the bridge's folder is
+  beside this repository, and counts the Copilot chats begun and the
+  instructions sent again.
+
 ## What stays the same for the Copilot bridge; the coordinator's face (0.1.1.dev104)
 
 - `Engine._live_note(run, profile)`: the live budget note, or `''` for
