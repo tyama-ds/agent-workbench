@@ -352,6 +352,17 @@ def create_app(directory: Path, auth: BrowserAuth, *, client=None):
         return web.json_response(await engine.human_message(request.match_info['id'], value.get('text'),
             question_id=value.get('question_id')))
 
+    async def slide_picture(request):
+        # A picture of one slide of a file the work saved, for the person at the screen. The file is named, never
+        # given as a path: the engine looks the name up among the files this work saved.
+        if set(request.query) - {'name', 'slide', 'grid'} or any(len(request.query.getall(key)) != 1 for key in request.query):
+            raise ValueError('プレビューの取得条件が不正です')
+        number = request.query.get('slide', '1')
+        if re.fullmatch(r'[0-9]{1,4}', number) is None or request.query.get('grid', '0') not in {'0', '1'}:
+            raise ValueError('スライド番号は整数で指定してください')
+        return web.json_response({'ok': True, **await engine.slide_picture(
+            request.match_info['id'], request.query.get('name'), int(number), grid=request.query.get('grid') == '1')})
+
     async def work_board(request):
         run_id = request.match_info['id']
         if request.method == 'GET':
@@ -418,6 +429,7 @@ def create_app(directory: Path, auth: BrowserAuth, *, client=None):
     app.router.add_post('/api/memo', memo)
     app.router.add_post('/api/memo/proposals/{id}', memo_proposal)
     app.router.add_get('/api/history/search', history_search)
+    app.router.add_get('/api/runs/{id}/slide-picture', slide_picture)
     app.router.add_get('/api/runs/{id}/work-board', work_board)
     app.router.add_post('/api/runs/{id}/work-board', work_board)
     app.router.add_post('/api/provider-test', provider_test)

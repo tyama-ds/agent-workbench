@@ -12,6 +12,7 @@ import io
 import json
 import os
 import re
+import secrets
 import stat
 import tempfile
 import threading
@@ -927,9 +928,23 @@ def _schema(properties: dict, required=()) -> dict:
     return {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
 
 
+def _group_words(group, depth=0):
+    """The texts of the shapes inside a group of a slide (groups inside it too), without the empty ones."""
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+    words = []
+    for shape in group.shapes:
+        if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+            if depth < 8:
+                words += _group_words(shape, depth + 1)
+        elif shape.has_text_frame and shape.text_frame.text.strip():
+            words.append(shape.text_frame.text)
+    return words
+
+
 class ToolExecutor:
     def __init__(self, harness: PathHarness):
         self.harness = harness
+        self.pictures = {}   # pictures of slides that a result refers to, until the caller takes them
 
     def schemas(self) -> list[dict]:
         path, text, integer = {"type": "string"}, {"type": "string"}, {"type": "integer"}
@@ -962,6 +977,7 @@ class ToolExecutor:
             ("xlsx_read", "Read bounded cells from XLSX; formulas are returned as text and never evaluated.", {"path": path, "sheet": text, "range": text}, ("path",)),
             ("xlsx_write", "Set explicit XLSX cells [{sheet,cell,value}]. Creates a workbook when missing; create_sheets explicitly adds sheets and remove_sheets deletes sheets that an earlier write left and are no longer wanted. Pass numbers as JSON numbers; a numeric string such as '1,234' or '12.5%' is stored as a number (prefix an apostrophe to keep it text). Formula-like strings are rejected unless allow_formulas is true; external-data formulas remain disabled.", {**common, "cells": {"type": "array", "items": cell}, "create_sheets": {"type": "array", "items": text}, "remove_sheets": {"type": "array", "items": text}, "allow_formulas": {"type": "boolean"}}, ("path", "cells", "expected_sha256")),
             ("pptx_read", "Read slide text from a safe PPTX without launching PowerPoint.", {"path": path}, ("path",)),
+            ("pptx_view", slide_design.PPTX_VIEW_DESCRIPTION, {"path": path, "slide": integer, "grid": {"type": "boolean"}}, ("path", "slide")),
             ("pptx_write", slide_design.PPTX_WRITE_DESCRIPTION, {**common, "slides": {"type": "array", "items": slide_design.SLIDE_SCHEMA}, **slide_design.DESIGN_PROPERTIES}, ("path", "slides", "expected_sha256")),
             ("pptx_edit", "Replace exact paragraph text using operations [{slide,shape,paragraph,text}] with zero-based indices, retaining first-run formatting.", {**common, "operations": {"type": "array", "items": pptx_operation}}, ("path", "operations", "expected_sha256")),
         ]
@@ -1347,12 +1363,35 @@ class ToolExecutor:
         finally:
             workbook.close()
 
+    def slide_picture(self, presentation, args: dict, source: bytes) -> dict:
+        """One slide as a picture. The picture itself is kept here under a key until the caller takes it:
+        a tool's result is text, and the picture goes to the model beside it."""
+        from . import slideview
+        if type(args.get("grid", False)) is not bool:
+            raise HarnessError("grid must be true or false")
+        try:
+            shot = slideview.render(presentation, args.get("slide"), grid=args.get("grid", False))
+        except slideview.ViewError as exc:
+            raise HarnessError(str(exc)) from None
+        key = secrets.token_hex(8)
+        while len(self.pictures) >= 8:   # pictures nobody took
+            self.pictures.pop(next(iter(self.pictures)))
+        self.pictures[key] = shot["png"]
+        result = {"slide": args["slide"], "slides": shot["slides"], "width": shot["width"], "height": shot["height"],
+                  "sha256": hashlib.sha256(source).hexdigest(), "picture_id": key}
+        if shot["left_out"]:
+            result["shapes_not_drawn"] = shot["left_out"]
+        return result
+
     def _pptx(self, name: str, args: dict) -> dict:
         from pptx import Presentation
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
         path = args["path"]
         _office_kind(path, ".pptx")
         source = None if name == "pptx_write" else (self._load_for_edit(args, ".pptx") if name == "pptx_edit" else self._load(path, ".pptx"))
         presentation = Presentation() if source is None else Presentation(io.BytesIO(source))
+        if name == "pptx_view":
+            return self.slide_picture(presentation, args, source)
         if name == "pptx_read":
             slides = []
             for i, slide in enumerate(presentation.slides):
@@ -1362,6 +1401,12 @@ class ToolExecutor:
                         shapes.append({"shape": j, "paragraphs": [paragraph.text for paragraph in shape.text_frame.paragraphs]})
                     elif shape.has_table:
                         shapes.append({"shape": j, "table": [[cell.text for cell in row.cells] for row in shape.table.rows]})
+                    elif shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+                        # A drawing: the words inside it, in the order they are drawn. They are read only;
+                        # pptx_edit changes the text of a shape that stands on the slide itself.
+                        words = _group_words(shape)
+                        if words:
+                            shapes.append({"shape": j, "group": words})
                     elif getattr(shape, "has_chart", False):
                         # The numbers a chart shows, so that a reader of the file can check them.
                         plot = shape.chart.plots[0]

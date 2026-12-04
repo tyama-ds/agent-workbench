@@ -1248,3 +1248,55 @@ on "Title and Content", so titles and lists stay what an outline view goes
 by. `harness.ToolExecutor._pptx` calls `slides.build` and adds its report to
 the save result. The engine shows the long form of `pptx_write` and
 `SLIDES_POLICY` only when `_slides_relevant(run)`.
+
+## Shapes on a canvas, SVG, and the picture of a slide (0.1.1.dev106)
+
+- `workbench/drawing.py` turns the `shapes` of a canvas slide into plain
+  records in inches ("prims") and writes them with python-pptx:
+  `canvas(items, colors, width, height, top)` gives `(prims, adjusted,
+  to_fix)`, `write(deck, target, prims)` adds them to the slide. One
+  canvas unit is 1/120 inch (`UNIT`). Containers (`row`, `column`,
+  `grid`, `flow`, `group`) place their children and then are gone;
+  connectors are resolved last (`connect`), from the side of each shape
+  that faces the other, and glued to the four connection sites of the
+  shapes whose sites are known (`SITES`).
+- What the library does not offer is written into the XML by hand:
+  free forms with curves (`a:custGeom`), see-through colours
+  (`a:alpha`), gradients (`a:gradFill`), arrowheads, a bent connector
+  that starts downward (the frame turned a quarter). `p:style` is
+  removed from every shape so the template's blue fill and shadow never
+  show.
+- `drawing.svg` reads an SVG text with the standard library's parser
+  after refusing `<!DOCTYPE` and `<!ENTITY`; `href` is followed only to
+  an id inside the same text (`use`, gradients). Every shape is brought
+  to slide coordinates by its transforms; a rectangle or ellipse that is
+  turned or skewed becomes a path.
+- `drawing.check` compares the frames of the prims: outside the slide,
+  over the title, two texts overlapping, text behind a later opaque
+  shape. `Deck._canvas` in `slides.py` collects the notes with the
+  slide's number; `slides.build` returns them as `to_fix`.
+- `workbench/slideview.py` (`render(presentation, number, grid=False)`)
+  draws one slide of a loaded presentation with Pillow: background,
+  placeholders by their layout's place, preset shapes by outlines of
+  their own (`preset`), free forms (`custom`), connectors, text wrapped
+  by measured widths, tables, simple charts, groups with their child
+  transform. Embedded pictures are not decoded (a grey box). Fonts are
+  looked up by family among those installed (`_FAMILIES`). Pillow is
+  not a new package: python-pptx requires it, and it is pinned in
+  `requirements.lock`.
+- `pptx_read` lists a group as `{"shape": n, "group": [...]}` with the
+  texts of the shapes inside it (`harness._group_words`); the numbering
+  of the slide's own shapes, which `pptx_edit` goes by, is unchanged.
+- `ToolExecutor.slide_picture` (tool `pptx_view`) keeps the PNG in
+  `ToolExecutor.pictures` under a one-time id; `Engine._slide_view_attach`
+  takes it from there into `agent._screen` with `kind: 'slide'`, the
+  same single slot the screen picture uses, so the rules of that slot
+  hold (one picture, beside the result, dropped when the result leaves
+  the context, refusal by HTTP 400/413/415/422 answered once without the
+  picture). `providers._picture_text` words the item for a slide.
+- `Engine.slide_picture(run_id, name, slide, grid)` serves the page: the
+  name is looked up in the run's saved files (`_saved_paths`, or the
+  archived deliverables), the file is loaded through the same checked
+  loader as `pptx_read`, and the PNG is returned as base64 in JSON. The
+  page shows it as a `data:` image (the content security policy allows
+  no `blob:`).
