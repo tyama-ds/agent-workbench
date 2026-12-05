@@ -1393,7 +1393,8 @@ class ToolExecutor:
         try:
             return self.harness.read_bytes(path, min(self.harness.max_file_bytes, pictures.MAX_BYTES))
         except HarnessError as exc:
-            raise pictures.PictureError(f'{path[:120]}: {exc}') from None
+            # A long path is cut at its front: the name of the file, which tells the pictures apart, is at its end.
+            raise pictures.PictureError(f"{path if len(path) <= 120 else '...' + path[-117:]}: {exc}") from None
 
     def _template(self, path, chosen_by_human=False):
         """A company template (.pptx or .potx) as the presentation a deck is written into: its masters, layouts and

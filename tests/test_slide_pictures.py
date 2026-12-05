@@ -160,6 +160,12 @@ def test_what_is_not_a_picture_from_an_allowed_folder_is_refused(tmp_path, monke
                 write(tools, work / 'deck.pptx', deck)
             assert said.lower() in str(caught.value).lower() and str(caught.value).startswith('slide 1')
     assert not (work / 'deck.pptx').exists()
+    # In a deep folder (an ordinary thing on Windows) the message still names the file: a long path is cut at its front.
+    deep = photos / ('quarterly-review-' * 8).rstrip('-') / 'site-visit-photographs' / 'missing-chart.png'
+    assert len(str(deep)) > 200
+    with pytest.raises(HarnessError) as caught:
+        write(tools, work / 'deck.pptx', [{'title': 'P', 'image': str(deep)}])
+    assert 'missing-chart.png: ' in str(caught.value) and '...' in str(caught.value) and len(str(caught.value)) < 220
     for deck, said in (([{'title': 'P', 'layout': 'image'}], 'needs image'),
                        ([{'title': 'P', 'body': ['x'], 'layout': 'bullets', 'image': str(photos / 'wide.jpg')}], 'image belongs to a slide with'),
                        ([{'title': 'P', 'shapes': [{'type': 'image'}]}], 'needs path'),
