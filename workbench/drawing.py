@@ -60,6 +60,7 @@ ALLOWED = {
     'group': COMMON | {'shapes'},
     'svg': COMMON | BOX_KEYS | {'svg'},
     'image': COMMON | BOX_KEYS | {'path', 'fit', 'alt', 'rotation'},
+    'icon': COMMON | BOX_KEYS | {'name', 'color', 'line_width'},
 }
 ALLOWED['round_rect'] = ALLOWED['round_rect'] | {'radius'}
 # Diagrams that are laid out from what they say (workbench.diagrams): type -> what each takes besides its place.
@@ -69,7 +70,7 @@ DIAGRAMS = {
 }
 ALLOWED.update({name: COMMON | BOX_KEYS | keys for name, keys in DIAGRAMS.items()})
 TYPES_TEXT = ('shapes: ' + ', '.join(PRESETS) + ', text; lines: line, polyline, connector; free forms: polygon, path; '
-              'placed for you: row, column, grid, flow; diagrams from their content: ' + ', '.join(DIAGRAMS) + '; also group, svg and image (a PNG or JPEG file)')
+              'placed for you: row, column, grid, flow; diagrams from their content: ' + ', '.join(DIAGRAMS) + '; also group, svg, image (a PNG or JPEG file) and icon (a built-in line icon)')
 _CSS_COLORS = dict(pair.split(':') for pair in (
     'black:000000 white:ffffff red:ff0000 green:008000 blue:0000ff yellow:ffff00 orange:ffa500 purple:800080 '
     'gray:808080 grey:808080 silver:c0c0c0 maroon:800000 olive:808000 lime:00ff00 aqua:00ffff cyan:00ffff '
@@ -617,6 +618,8 @@ def _shape(kind, item, label, canvas, box, depth, prefix):
         return _diagram(kind, item, label, canvas, box, depth, prefix)
     if kind == 'image':
         return [_image(item, label, canvas, box)]
+    if kind == 'icon':
+        return [_icon(item, label, canvas, box)]
     if kind == 'svg':
         place = _box(item, label, box, need=False) or _area(canvas)
         prim = {'kind': 'group', 'children': svg(item.get('svg'), place, canvas, label), 'label': label, 'drawing': True}
@@ -653,6 +656,32 @@ def _shape(kind, item, label, canvas, box, depth, prefix):
     # path
     parts = transform_path(parse_path(item.get('d'), label), (UNIT, 0, 0, UNIT, 0, 0))
     return [_path_prim(parts, item, label, canvas, filled=True)]
+
+
+def _icon(item, label, canvas, box):
+    """One of the built-in line icons, as shapes in the colour asked for. It is square: in a wider or higher place it
+    stands in the middle; with only a width (or a height) it is that large."""
+    from . import icons
+    name = item.get('name')
+    if not isinstance(name, str) or name not in icons.ICONS:
+        raise DrawingError(f'{label}: an icon needs name, one of: ' + ', '.join(icons.NAMES))
+    found = color(item.get('color', 'accent'), f'{label} color', canvas.palette)
+    if found is None:
+        raise DrawingError(f'{label} color: an icon needs a colour')
+    given = {key for key in ('x', 'y', 'w', 'h') if key in item}
+    if box is None and 'x' in given and 'y' in given and len(given) == 3:
+        side = _number(item['w' if 'w' in given else 'h'], f'{label} size', 1, 4000) * UNIT
+        place = (_number(item['x'], f'{label} x', -4000, 4000) * UNIT, _number(item['y'], f'{label} y', -4000, 4000) * UNIT, side, side)
+    else:
+        place = _box(item, label, box, need=False)
+        if place is None:
+            raise DrawingError(f'{label} needs x, y and w (an icon is square), or put it into a row, column or grid')
+    # Lines of about a twelfth of the icon's size look right from a thumbnail to a full slide; line_width (pt) says otherwise.
+    side = min(place[2], place[3])
+    weight = 1.8 if 'line_width' not in item else _number(item['line_width'], f'{label} line_width', .25, 40) / 72 / (side / 24)
+    prim = {'kind': 'group', 'children': svg(icons.svg(name, found[0], weight), place, canvas, label), 'label': label, 'drawing': True}
+    _register(item, prim, label, canvas)
+    return prim
 
 
 def _image(item, label, canvas, box):

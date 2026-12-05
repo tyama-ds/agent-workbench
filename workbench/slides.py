@@ -18,7 +18,7 @@ import math
 import re
 import unicodedata
 
-from . import drawing
+from . import drawing, icons
 
 EMU_INCH = 914400
 WIDE, STANDARD = (13.333, 7.5), (10.0, 7.5)
@@ -49,7 +49,7 @@ SHAPE_SCHEMA = {'type': 'object', 'properties': {
     'items': {'type': 'array', 'items': {'type': ['string', 'object']}}, 'cells': {'type': 'array', 'items': {'type': ['string', 'object']}},
     'x_axis': {'type': ['string', 'array'], 'items': TEXT}, 'y_axis': {'type': ['string', 'array'], 'items': TEXT},
     'periods': {'type': 'array', 'items': {'type': ['string', 'number']}}, 'tasks': OBJECTS, 'center': TEXT, 'direction': TEXT,
-    'path': TEXT, 'fit': TEXT, 'alt': TEXT},
+    'path': TEXT, 'fit': TEXT, 'alt': TEXT, 'name': TEXT, 'color': TEXT},
     'required': ['type']}
 SLIDE_SCHEMA = {'type': 'object', 'properties': {
     'title': TEXT, 'body': TEXTS,
@@ -97,7 +97,8 @@ PPTX_WRITE_DESCRIPTION = (
     '{x,y,w,h,svg:"<svg viewBox=...>...</svg>"} turns a drawing (rect, circle, ellipse, line, polyline, polygon, path, text, '
     'g, gradients) into shapes that stay editable; group {shapes}; image {path, x, y, w, h, fit: contain|cover, alt} puts a '
     'PNG or JPEG file from the folders you may read onto the slide, keeping its shape (give w or h alone and the other '
-    'follows; cover fills the place and cuts the overhang). Look: fill and line take "2563EB", a theme name (accent, '
+    'follows; cover fills the place and cuts the overhang); icon {name, x, y, w, color} draws a built-in line icon as '
+    'shapes (names: ' + ', '.join(icons.NAMES) + '). Look: fill and line take "2563EB", a theme name (accent, '
     'accent2, text, muted, panel, background) or "none"; fill may be {"gradient":[colours],"angle":90}; opacity 0-100, '
     'line_width (pt), dash (solid|dash|dot), rotation (degrees), size (pt; left out, the text is fitted), color, bold, '
     'align, valign. arrange (a list on the canvas slide) puts shapes in line by their ids after they are placed: '
@@ -156,7 +157,9 @@ SLIDES_POLICY = (
     'result: it lists text that was made smaller or moved to a following slide. For a diagram, a process or a picture '
     'use a canvas slide: a flow, row, column or grid places the shapes for you, a tree, timeline, matrix, cycle, pyramid, '
     'funnel, gantt or steps diagram is drawn from its content alone, connectors join shapes by their ids, '
-    'and an svg draws freely; arrange puts shapes in line and spaces them evenly, so you need not work that out. A picture file (PNG or JPEG: a photo, a screenshot, a chart you saved) goes on an image '
+    'an icon marks a point (a set of line icons is built in), and an svg draws freely; arrange puts shapes in '
+    'line and spaces them evenly, so you need not work that out. A picture file (PNG or JPEG: a photo, a '
+    'screenshot, a chart you saved) goes on an image '
     'slide or, as an image shape, on a canvas. When the result has to_fix, correct what it names; to_polish names what '
     'would look more finished, and is worth one more pptx_edit when the deck matters. To change a deck that is written, use '
     'pptx_edit (replace one slide, set one shape) instead of writing the whole file again.')
