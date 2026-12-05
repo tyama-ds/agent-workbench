@@ -45,7 +45,11 @@ OBJECTS = {'type': 'array', 'items': {'type': 'object'}}
 SHAPE_SCHEMA = {'type': 'object', 'properties': {
     'type': TEXT, 'id': TEXT, 'x': NUMBER, 'y': NUMBER, 'w': NUMBER, 'h': NUMBER, 'text': TEXT, 'fill': TEXT, 'line': TEXT,
     'size': NUMBER, 'shapes': OBJECTS, 'nodes': OBJECTS, 'edges': {'type': 'array', 'items': TEXTS}, 'from': TEXT, 'to': TEXT,
-    'points': {'type': 'array', 'items': {'type': 'array', 'items': NUMBER}}, 'd': TEXT, 'svg': TEXT}, 'required': ['type']}
+    'points': {'type': 'array', 'items': {'type': 'array', 'items': NUMBER}}, 'd': TEXT, 'svg': TEXT,
+    'items': {'type': 'array', 'items': {'type': ['string', 'object']}}, 'cells': {'type': 'array', 'items': {'type': ['string', 'object']}},
+    'x_axis': {'type': ['string', 'array'], 'items': TEXT}, 'y_axis': {'type': ['string', 'array'], 'items': TEXT},
+    'periods': {'type': 'array', 'items': {'type': ['string', 'number']}}, 'tasks': OBJECTS, 'center': TEXT, 'direction': TEXT},
+    'required': ['type']}
 SLIDE_SCHEMA = {'type': 'object', 'properties': {
     'title': TEXT, 'body': TEXTS,
     'layout': {'type': 'string', 'enum': list(LAYOUTS)},
@@ -79,7 +83,12 @@ PPTX_WRITE_DESCRIPTION = (
     'line {x1,y1,x2,y2,arrow}; polygon and polyline {points:[[x,y],...]}; path {d: SVG path data}; connector {from, to: the '
     'ids of two shapes; kind: straight|elbow|curve; arrow: end|start|both|none; text}. Placed for you, so prefer them to '
     'working out coordinates: row, column and grid {x,y,w,h,gap,columns,shapes:[...]} give their shapes equal cells; flow '
-    '{x,y,w,h,direction: right|down, nodes:[{id,text,type}], edges:[[from,to,label]]} lays out boxes and arrows. svg '
+    '{x,y,w,h,direction: right|down, nodes:[{id,text,type}], edges:[[from,to,label]]} lays out boxes and arrows. '
+    'Diagrams drawn from their content alone (x,y,w,h may be left out: they then fill the slide): tree {nodes:[{id,text,'
+    'parent}], direction: down|right} for an organisation chart; timeline {items:[{label,text}]}; matrix {cells:[top left, '
+    'top right, bottom left, bottom right], x_axis, y_axis, items:[{text,x,y}] placed by x and y from 0 to 100}; cycle '
+    '{items:[texts], center}; pyramid and funnel {items:[texts]}; gantt {periods:[texts], tasks:[{text,start,end}] counted '
+    'in periods from 1}; steps {items:[texts]} as arrows in a row. svg '
     '{x,y,w,h,svg:"<svg viewBox=...>...</svg>"} turns a drawing (rect, circle, ellipse, line, polyline, polygon, path, text, '
     'g, gradients) into shapes that stay editable; group {shapes}. Look: fill and line take "2563EB", a theme name (accent, '
     'accent2, text, muted, panel, background) or "none"; fill may be {"gradient":[colours],"angle":90}; opacity 0-100, '
@@ -133,7 +142,8 @@ SLIDES_POLICY = (
     'a chart with the real numbers (a chart needs numbers you have confirmed), and keep bullets to at most five short '
     'lines per slide. One message per slide; put the source and page in the last line of a slide\'s body. Read the '
     'result: it lists text that was made smaller or moved to a following slide. For a diagram, a process or a picture '
-    'use a canvas slide: a flow, row, column or grid places the shapes for you, connectors join shapes by their ids, '
+    'use a canvas slide: a flow, row, column or grid places the shapes for you, a tree, timeline, matrix, cycle, pyramid, '
+    'funnel, gantt or steps diagram is drawn from its content alone, connectors join shapes by their ids, '
     'and an svg draws freely. When the result has to_fix, correct what it names. To change a deck that is written, use '
     'pptx_edit (replace one slide, set one shape) instead of writing the whole file again.')
 _SLIDE_WORD = re.compile(r'pptx|powerpoint|slide|deck|presentation|スライド|プレゼン|パワーポイント|パワポ', re.I)

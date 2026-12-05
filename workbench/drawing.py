@@ -60,8 +60,14 @@ ALLOWED = {
     'svg': COMMON | BOX_KEYS | {'svg'},
 }
 ALLOWED['round_rect'] = ALLOWED['round_rect'] | {'radius'}
+# Diagrams that are laid out from what they say (workbench.diagrams): type -> what each takes besides its place.
+DIAGRAMS = {
+    'tree': {'nodes', 'direction'}, 'timeline': {'items'}, 'matrix': {'cells', 'x_axis', 'y_axis', 'items'},
+    'cycle': {'items', 'center'}, 'pyramid': {'items'}, 'funnel': {'items'}, 'gantt': {'periods', 'tasks'}, 'steps': {'items'},
+}
+ALLOWED.update({name: COMMON | BOX_KEYS | keys for name, keys in DIAGRAMS.items()})
 TYPES_TEXT = ('shapes: ' + ', '.join(PRESETS) + ', text; lines: line, polyline, connector; free forms: polygon, path; '
-              'placed for you: row, column, grid, flow; also group and svg')
+              'placed for you: row, column, grid, flow; diagrams from their content: ' + ', '.join(DIAGRAMS) + '; also group and svg')
 _CSS_COLORS = dict(pair.split(':') for pair in (
     'black:000000 white:ffffff red:ff0000 green:008000 blue:0000ff yellow:ffff00 orange:ffa500 purple:800080 '
     'gray:808080 grey:808080 silver:c0c0c0 maroon:800000 olive:808000 lime:00ff00 aqua:00ffff cyan:00ffff '
@@ -589,6 +595,8 @@ def _shape(kind, item, label, canvas, box, depth, prefix):
         return [prim]
     if kind == 'flow':
         return _flow(item, label, canvas, box, depth, prefix)
+    if kind in DIAGRAMS:
+        return _diagram(kind, item, label, canvas, box, depth, prefix)
     if kind == 'svg':
         place = _box(item, label, box, need=False) or _area(canvas)
         prim = {'kind': 'group', 'children': svg(item.get('svg'), place, canvas, label), 'label': label, 'drawing': True}
@@ -836,6 +844,35 @@ def _flow(item, label, canvas, box, depth, prefix):
     return prims
 
 
+def _diagram(kind, item, label, canvas, box, depth, prefix):
+    """A diagram laid out from what it says: its shapes are ordinary shapes of the canvas, placed here."""
+    from . import diagrams
+    place = _box(item, label, box, need=False) or _area(canvas)
+    prims, told = [], len(canvas.adjusted)
+    for number, part in enumerate(diagrams.expand(kind, item, label, place, canvas, prefix), 1):
+        part = dict(part)
+        along = part.pop('direction', None) if part['type'] == 'connector' else None
+        ident, words = part.get('id'), part.get('text')
+        words = words[0] if isinstance(words, list) and words else words
+        if isinstance(ident, str) and not ident.startswith('~'):
+            name = f'{label}: node "{ident[:40]}"'
+        elif part['type'] == 'connector':
+            name = f'{label}: the line from "{str(part.get("from"))[:40]}" to "{str(part.get("to"))[:40]}"'
+        elif type(words) in (int, float) or (isinstance(words, str) and words.strip()):
+            name = f'{label}: "{str(words)[:24]}"'
+        else:
+            name = f'{label}: a {part["type"]}'
+        for prim in _shape(part['type'], part, name, canvas, None, depth + 1, f'{prefix}{number}.'):
+            if along:
+                prim['flow'] = along
+            if str(prim.get('id', '')).startswith('~'):
+                del prim['id']                     # a name the diagram used for its own lines, not the shape's name
+            prim['part_of'] = label                # shapes of one diagram may lie on each other: that is how it is drawn
+            prims.append(prim)
+    del canvas.adjusted[told:]                     # the sizes were the diagram's own, not ones the model asked for
+    return prims
+
+
 def _bounds(prim):
     """(left, top, right, bottom) of a prim in inches; a group's is that of its children."""
     if prim['kind'] == 'group':
@@ -846,6 +883,13 @@ def _bounds(prim):
         if 'x1' not in prim:
             return None
         return min(prim['x1'], prim['x2']), min(prim['y1'], prim['y2']), max(prim['x1'], prim['x2']), max(prim['y1'], prim['y2'])
+    if prim.get('rot'):
+        # A turned shape takes the room of its turned box, around the same middle.
+        turn = math.radians(prim['rot'])
+        across, down = abs(math.cos(turn)), abs(math.sin(turn))
+        half_w, half_h = (prim['w'] * across + prim['h'] * down) / 2, (prim['w'] * down + prim['h'] * across) / 2
+        cx, cy = prim['x'] + prim['w'] / 2, prim['y'] + prim['h'] / 2
+        return cx - half_w, cy - half_h, cx + half_w, cy + half_h
     return prim['x'], prim['y'], prim['x'] + prim['w'], prim['y'] + prim['h']
 
 
@@ -927,6 +971,8 @@ def check(prims, canvas):
     worded = [(prim, box) for prim, box in flat if prim['kind'] in {'preset', 'text', 'path'} and prim.get('text') and not prim.get('tag')]
     for index, (first, a) in enumerate(worded):
         for second, b in worded[index + 1:]:
+            if first.get('part_of') and first.get('part_of') == second.get('part_of'):
+                continue
             shared = _overlap(a, b)
             smaller = min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1]))
             inside = (a[0] <= b[0] + .02 and a[1] <= b[1] + .02 and a[2] >= b[2] - .02 and a[3] >= b[3] - .02) or \
@@ -939,6 +985,8 @@ def check(prims, canvas):
             fill = later.get('fill') if later['kind'] in {'preset', 'path'} else None
             solid = fill and (fill.get('alpha', 1.0) if 'color' in fill else 1.0) >= .6
             area = (a[2] - a[0]) * (a[3] - a[1])
+            if prim.get('part_of') and prim.get('part_of') == later.get('part_of'):
+                continue
             if solid and not later.get('tag') and area > 0 and _overlap(a, b) >= .5 * area:
                 notes.append(f'{prim["label"]} is hidden behind {later["label"]}, which is drawn after it; list the shape with the text later, '
                              'or give the covering shape "fill": "none" or an opacity')
