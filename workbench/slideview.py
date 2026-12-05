@@ -444,7 +444,7 @@ class Painter:
             cx, cy = left + width / 2, top + max(height, total) / 2
             self.image.paste(turned, (round(cx - turned.size[0] / 2), round(cy - turned.size[1] / 2)), turned)
 
-    def picture(self, blob, corners, turn=0.0):
+    def picture(self, blob, corners, turn=0.0, crop=None):
         """A picture of the file (PNG, JPEG, GIF or BMP) inside the frame whose corners are given in pixels.
         Returns False when it is not drawn: another format, too large, or not a picture at all."""
         from PIL import Image
@@ -455,6 +455,12 @@ class Painter:
                 if source.format not in {'PNG', 'JPEG', 'GIF', 'BMP'} or source.size[0] * source.size[1] > MAX_PICTURE_PIXELS:
                     return False
                 image = source.convert('RGBA')
+                if crop and any(crop) and crop[0] + crop[2] < .99 and crop[1] + crop[3] < .99:
+                    # The part of the picture that is shown: what is cut off on the left, top, right and bottom, as shares.
+                    across, down = image.size
+                    image = image.crop((round(across * crop[0]), round(down * crop[1]),
+                                        max(round(across * crop[0]) + 1, round(across * (1 - crop[2]))),
+                                        max(round(down * crop[1]) + 1, round(down * (1 - crop[3])))))
         except Exception:                                  # whatever the image library says about bytes that are no picture
             return False
         (x0, y0), (x1, y1), (x2, y2) = corners             # top left, top right, bottom left of the frame
@@ -741,7 +747,10 @@ def _shape(painter, shape, outer):
             blob = shape.image.blob
         except Exception:                                  # a picture that is linked, not held, or of a kind the library does not know
             blob = None
-        if painter.picture(blob, (frame.point(0, 0), frame.point(w, 0), frame.point(0, h)), turn % 360):
+        cut = element.find(qn('p:blipFill'))
+        cut = cut.find(qn('a:srcRect')) if cut is not None else None
+        crop = tuple(_share(cut.get(side)) for side in 'ltrb') if cut is not None else None
+        if painter.picture(blob, (frame.point(0, 0), frame.point(w, 0), frame.point(0, h)), turn % 360, crop):
             return
         parts = frame.parts([([(0, 0), (w, 0), (w, h), (0, h)], True)])
         painter.fill(parts, {'color': 'D1D5DB', 'alpha': 1.0})
@@ -925,6 +934,14 @@ def _chart(painter, shape, frame, w, h):
             at += size * 1.6 + font.getlength(name[:16]) + size
             if at > right:
                 break
+
+
+def _share(value):
+    """A share written in thousandths of a percent ("25000" is a quarter), kept between nothing and all."""
+    try:
+        return min(1.0, max(0.0, int(value) / 100000))
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def count(presentation):

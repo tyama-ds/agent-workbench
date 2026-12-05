@@ -1383,6 +1383,18 @@ class ToolExecutor:
             result["shapes_not_drawn"] = shot["left_out"]
         return result
 
+    def _picture_file(self, path):
+        """The bytes of a picture file for a slide. It is read like any other file here: from the allowed folders only.
+        What kind of picture it is, is told from the bytes later; the name is checked first so that a spreadsheet or a
+        key file is not even opened."""
+        from . import pictures
+        if Path(path).suffix.lower() not in pictures.SUFFIXES:
+            raise pictures.PictureError('a picture on a slide is a .png, .jpg or .jpeg file')
+        try:
+            return self.harness.read_bytes(path, min(self.harness.max_file_bytes, pictures.MAX_BYTES))
+        except HarnessError as exc:
+            raise pictures.PictureError(f'{path[:120]}: {exc}') from None
+
     def _template(self, path, chosen_by_human=False):
         """A company template (.pptx or .potx) as the presentation a deck is written into: its masters, layouts and
         theme, without the slides it came with. A template a model names is read like any other file here: from the
@@ -1474,12 +1486,13 @@ class ToolExecutor:
         extra = {}
         if name == "pptx_write":
             try:
-                extra = slide_design.build(presentation, args)
+                extra = slide_design.build(presentation, args, self._picture_file)
             except slide_design.SlideError as exc:
                 raise HarnessError(str(exc)) from None
         else:
             try:
-                extra = deckedit.apply(presentation, self._operations(args), slide_design.deck_for)
+                extra = deckedit.apply(presentation, self._operations(args),
+                                       lambda deck, stored: slide_design.deck_for(deck, stored, self._picture_file))
             except (deckedit.EditError, slide_design.SlideError) as exc:
                 raise HarnessError(str(exc)) from None
         result = self._save(presentation, args, ".pptx")

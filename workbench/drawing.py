@@ -58,6 +58,7 @@ ALLOWED = {
     'flow': COMMON | BOX_KEYS | {'nodes', 'edges', 'direction'},
     'group': COMMON | {'shapes'},
     'svg': COMMON | BOX_KEYS | {'svg'},
+    'image': COMMON | BOX_KEYS | {'path', 'fit', 'alt', 'rotation'},
 }
 ALLOWED['round_rect'] = ALLOWED['round_rect'] | {'radius'}
 # Diagrams that are laid out from what they say (workbench.diagrams): type -> what each takes besides its place.
@@ -67,7 +68,7 @@ DIAGRAMS = {
 }
 ALLOWED.update({name: COMMON | BOX_KEYS | keys for name, keys in DIAGRAMS.items()})
 TYPES_TEXT = ('shapes: ' + ', '.join(PRESETS) + ', text; lines: line, polyline, connector; free forms: polygon, path; '
-              'placed for you: row, column, grid, flow; diagrams from their content: ' + ', '.join(DIAGRAMS) + '; also group and svg')
+              'placed for you: row, column, grid, flow; diagrams from their content: ' + ', '.join(DIAGRAMS) + '; also group, svg and image (a PNG or JPEG file)')
 _CSS_COLORS = dict(pair.split(':') for pair in (
     'black:000000 white:ffffff red:ff0000 green:008000 blue:0000ff yellow:ffff00 orange:ffa500 purple:800080 '
     'gray:808080 grey:808080 silver:c0c0c0 maroon:800000 olive:808000 lime:00ff00 aqua:00ffff cyan:00ffff '
@@ -388,8 +389,9 @@ def path_box(subpaths):
 class Canvas:
     """One canvas slide being worked out: the colours, the names of its shapes, and what to tell the model."""
 
-    def __init__(self, colors, width, height, top=0.0):
+    def __init__(self, colors, width, height, top=0.0, pictures=None):
         self.colors, self.width, self.height, self.top = colors, width, height, top   # inches; top: where the title ends
+        self.pictures = pictures                         # reads a picture by its path, where pictures can be read
         self.palette = {key: colors[key] for key in THEME_KEYS}
         self.named, self.pending, self.adjusted, self.to_fix, self.count, self.segments = {}, [], [], [], 0, 0
         self.soft_line = _mix(colors['text'], colors['background'], .55)
@@ -597,6 +599,8 @@ def _shape(kind, item, label, canvas, box, depth, prefix):
         return _flow(item, label, canvas, box, depth, prefix)
     if kind in DIAGRAMS:
         return _diagram(kind, item, label, canvas, box, depth, prefix)
+    if kind == 'image':
+        return [_image(item, label, canvas, box)]
     if kind == 'svg':
         place = _box(item, label, box, need=False) or _area(canvas)
         prim = {'kind': 'group', 'children': svg(item.get('svg'), place, canvas, label), 'label': label, 'drawing': True}
@@ -633,6 +637,46 @@ def _shape(kind, item, label, canvas, box, depth, prefix):
     # path
     parts = transform_path(parse_path(item.get('d'), label), (UNIT, 0, 0, UNIT, 0, 0))
     return [_path_prim(parts, item, label, canvas, filled=True)]
+
+
+def _image(item, label, canvas, box):
+    """A picture from a file. Its shape is kept: it is set into the place given (fit "contain") or fills it with the
+    overhang cut off (fit "cover"); with only a width or only a height the other follows from the picture."""
+    from . import pictures
+    path = item.get('path')
+    if not isinstance(path, str) or not 1 <= len(path) <= 4096:
+        raise DrawingError(f'{label}: an image needs path, the PNG or JPEG file to show')
+    if canvas.pictures is None:
+        raise DrawingError(f'{label}: pictures cannot be read here')
+    try:
+        picture = canvas.pictures(path)
+    except pictures.PictureError as exc:
+        raise DrawingError(f'{label}: {exc}') from None
+    fit = _choice(item.get('fit'), f'{label} fit', ('contain', 'cover'), 'contain')
+    alt = item.get('alt', '')
+    if not isinstance(alt, str) or len(alt) > 500:
+        raise DrawingError(f'{label}: alt is a short text that says what the picture shows')
+    shape = picture['width'] / picture['height']
+    given = {key for key in ('x', 'y', 'w', 'h') if key in item}
+    if box is None and 'x' in given and 'y' in given and len(given) == 3:
+        # One side is given: the other follows from the picture.
+        left, top = _number(item['x'], f'{label} x', -4000, 4000) * UNIT, _number(item['y'], f'{label} y', -4000, 4000) * UNIT
+        if 'w' in given:
+            width = _number(item['w'], f'{label} w', 1, 4000) * UNIT
+            place = (left, top, width, width / shape)
+        else:
+            height = _number(item['h'], f'{label} h', 1, 4000) * UNIT
+            place = (left, top, height * shape, height)
+    elif box is None and given and len(given) != 4:
+        raise DrawingError(f'{label}: give x and y with w or h (the other side follows from the picture), all four, or none '
+                           '(the picture then takes the room of the slide)')
+    else:
+        place = _box(item, label, box, need=False) or _area(canvas)
+    (left, top, width, height), crop = pictures.placed(picture, place, fit)
+    prim = {'kind': 'picture', 'x': left, 'y': top, 'w': width, 'h': height, 'crop': crop, 'blob': picture['blob'], 'alt': _clean(alt).strip(),
+            'label': label, 'rot': _number(item.get('rotation', 0), f'{label} rotation', -360, 360) % 360}
+    _register(item, prim, label, canvas)
+    return prim
 
 
 def _path_prim(parts, item, label, canvas, *, filled, style=None, words=None):
@@ -921,7 +965,7 @@ def connect(canvas):
         if prim['route'] == 'auto':
             prim['route'] = 'straight' if straight else 'elbow'
         prim['glue'] = [(shape, SITES[shape['preset']][side]) if shape['kind'] == 'preset' and shape['preset'] in SITES and not shape['rot']
-                        else None for shape, side in zip(ends, sides)]
+                        else (shape, side) if shape['kind'] == 'picture' and not shape['rot'] else None for shape, side in zip(ends, sides)]
         if prim['words']:
             labels.append(_tag(prim['words'], (start[0] + end[0]) / 2, (start[1] + end[1]) / 2, canvas, prim['label']))
     return labels
@@ -983,7 +1027,7 @@ def check(prims, canvas):
     for prim, a in worded:
         for later, b in flat[order[id(prim)] + 1:]:
             fill = later.get('fill') if later['kind'] in {'preset', 'path'} else None
-            solid = fill and (fill.get('alpha', 1.0) if 'color' in fill else 1.0) >= .6
+            solid = later['kind'] == 'picture' or (fill and (fill.get('alpha', 1.0) if 'color' in fill else 1.0) >= .6)
             area = (a[2] - a[0]) * (a[3] - a[1])
             if prim.get('part_of') and prim.get('part_of') == later.get('part_of'):
                 continue
@@ -1350,9 +1394,9 @@ def _svg_text(element, matrix, look, state, name, scale):
 
 # --- one canvas ---------------------------------------------------------------------------------
 
-def canvas(items, colors, width, height, top=0.0):
+def canvas(items, colors, width, height, top=0.0, pictures=None):
     """The prims of one canvas slide and what to tell the model: (prims, adjusted, to_fix)."""
-    state = Canvas(colors, width, height, top)
+    state = Canvas(colors, width, height, top, pictures)
     prims = shapes(items, state)
     prims += connect(state)
     return prims, list(dict.fromkeys(state.adjusted))[:20], list(dict.fromkeys([*state.to_fix, *check(prims, state)]))[:30]
@@ -1380,6 +1424,9 @@ def write(deck, target, prims, made=None):
                 group.name = prim['id'][:60]
             made[id(prim)] = group
             continue
+        if kind == 'picture':
+            made[id(prim)] = _picture(target, prim)
+            continue
         if kind == 'connector':
             shape = _connector(target, prim, made, MSO_CONNECTOR)
         elif kind == 'text':
@@ -1400,6 +1447,19 @@ def write(deck, target, prims, made=None):
             shape.name = prim['id'][:60]
         made[id(prim)] = shape
     return made
+
+
+def _picture(target, prim):
+    import io
+    from pptx.util import Inches
+    shape = target.add_picture(io.BytesIO(prim['blob']), Inches(prim['x']), Inches(prim['y']), Inches(max(prim['w'], .01)), Inches(max(prim['h'], .01)))
+    shape.crop_left, shape.crop_top, shape.crop_right, shape.crop_bottom = prim['crop']
+    if prim.get('rot'):
+        shape.rotation = prim['rot']
+    # What the picture shows, for someone who has the slide read out. The library puts a file name there otherwise.
+    shape._element.nvPicPr.cNvPr.set('descr', prim['alt'])
+    shape.name = (prim.get('id') or 'Picture')[:60]
+    return shape
 
 
 def _drop_style(shape):

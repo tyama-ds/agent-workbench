@@ -30,7 +30,7 @@ THEMES = {
 }
 DEFAULT_THEME = 'midnight'
 FONTS = {'heading': 'Yu Gothic UI', 'body': 'Yu Gothic UI'}
-LAYOUTS = ('bullets', 'cover', 'section', 'kpi', 'two_column', 'table', 'chart', 'canvas')
+LAYOUTS = ('bullets', 'cover', 'section', 'kpi', 'two_column', 'table', 'chart', 'image', 'canvas')
 CHARTS = ('bar', 'column', 'line', 'pie')
 MAX_ROWS, MAX_COLUMNS, MAX_POINTS, MAX_SERIES = 15, 8, 30, 6
 _HEX = re.compile(r'#?([0-9a-fA-F]{6})\Z')
@@ -48,7 +48,8 @@ SHAPE_SCHEMA = {'type': 'object', 'properties': {
     'points': {'type': 'array', 'items': {'type': 'array', 'items': NUMBER}}, 'd': TEXT, 'svg': TEXT,
     'items': {'type': 'array', 'items': {'type': ['string', 'object']}}, 'cells': {'type': 'array', 'items': {'type': ['string', 'object']}},
     'x_axis': {'type': ['string', 'array'], 'items': TEXT}, 'y_axis': {'type': ['string', 'array'], 'items': TEXT},
-    'periods': {'type': 'array', 'items': {'type': ['string', 'number']}}, 'tasks': OBJECTS, 'center': TEXT, 'direction': TEXT},
+    'periods': {'type': 'array', 'items': {'type': ['string', 'number']}}, 'tasks': OBJECTS, 'center': TEXT, 'direction': TEXT,
+    'path': TEXT, 'fit': TEXT, 'alt': TEXT},
     'required': ['type']}
 SLIDE_SCHEMA = {'type': 'object', 'properties': {
     'title': TEXT, 'body': TEXTS,
@@ -63,7 +64,7 @@ SLIDE_SCHEMA = {'type': 'object', 'properties': {
             'required': ['name', 'values'], 'additionalProperties': False}}},
         'required': ['type', 'categories', 'series'], 'additionalProperties': False},
     'shapes': {'type': 'array', 'items': SHAPE_SCHEMA}, 'title_shown': {'type': 'boolean'},
-    'notes': TEXT}, 'required': ['title'], 'additionalProperties': False}
+    'image': TEXT, 'notes': TEXT}, 'required': ['title'], 'additionalProperties': False}
 DESIGN_PROPERTIES = {
     'theme': {'type': 'string', 'enum': list(THEMES)},
     'colors': {'type': 'object', 'properties': {key: TEXT for key in ('background', 'text', 'accent', 'accent2')},
@@ -76,7 +77,8 @@ PPTX_WRITE_DESCRIPTION = (
     'or sand (warm, red accent); colors and fonts may override it. Each slide has a title and a layout: bullets (body), '
     'cover (subtitle), section, kpi (value such as "3.1%", label, body as caption), two_column (left, right and their '
     'titles), table (rows of cells, first row the header), chart (type bar|column|line|pie, categories, series of '
-    'numbers, unit), canvas (shapes placed freely: diagrams, flows, drawings). Text is fitted to its box; a list that is '
+    'numbers, unit), image (image: the path of a PNG or JPEG file, shown large; label as its caption; body, when given, '
+    'as a list beside it), canvas (shapes placed freely: diagrams, flows, drawings). Text is fitted to its box; a list that is '
     'too long continues on the next slide. The result says what was adjusted. '
     'template: the path of a .pptx or .potx (a company template) whose slide masters, logo, colours and fonts the deck '
     'takes in place of a theme; give it when the user names one, and leave theme, colors, fonts and aspect out then. '
@@ -93,7 +95,9 @@ PPTX_WRITE_DESCRIPTION = (
     '{items:[texts], center}; pyramid and funnel {items:[texts]}; gantt {periods:[texts], tasks:[{text,start,end}] counted '
     'in periods from 1}; steps {items:[texts]} as arrows in a row. svg '
     '{x,y,w,h,svg:"<svg viewBox=...>...</svg>"} turns a drawing (rect, circle, ellipse, line, polyline, polygon, path, text, '
-    'g, gradients) into shapes that stay editable; group {shapes}. Look: fill and line take "2563EB", a theme name (accent, '
+    'g, gradients) into shapes that stay editable; group {shapes}; image {path, x, y, w, h, fit: contain|cover, alt} puts a '
+    'PNG or JPEG file from the folders you may read onto the slide, keeping its shape (give w or h alone and the other '
+    'follows; cover fills the place and cuts the overhang). Look: fill and line take "2563EB", a theme name (accent, '
     'accent2, text, muted, panel, background) or "none"; fill may be {"gradient":[colours],"angle":90}; opacity 0-100, '
     'line_width (pt), dash (solid|dash|dot), rotation (degrees), size (pt; left out, the text is fitted), color, bold, '
     'align, valign. The result lists under to_fix what is wrong with the placement (outside the slide, texts on each '
@@ -148,7 +152,8 @@ SLIDES_POLICY = (
     'result: it lists text that was made smaller or moved to a following slide. For a diagram, a process or a picture '
     'use a canvas slide: a flow, row, column or grid places the shapes for you, a tree, timeline, matrix, cycle, pyramid, '
     'funnel, gantt or steps diagram is drawn from its content alone, connectors join shapes by their ids, '
-    'and an svg draws freely. When the result has to_fix, correct what it names. To change a deck that is written, use '
+    'and an svg draws freely. A picture file (PNG or JPEG: a photo, a screenshot, a chart you saved) goes on an image '
+    'slide or, as an image shape, on a canvas. When the result has to_fix, correct what it names. To change a deck that is written, use '
     'pptx_edit (replace one slide, set one shape) instead of writing the whole file again.')
 # Added when the human has set a company template in the settings.
 TEMPLATE_POLICY = (' A company template is set for this application: pptx_write draws every deck in its design (its slide '
@@ -262,7 +267,8 @@ def slide(item, index, where=None):
     unknown = set(item) - set(SLIDE_SCHEMA['properties'])
     if unknown:
         raise SlideError(f'{where}: unknown field(s) ' + ', '.join(sorted(map(str, unknown))))
-    layout = item.get('layout') or ('table' if 'table' in item else 'chart' if 'chart' in item else 'canvas' if 'shapes' in item else 'bullets')
+    layout = item.get('layout') or ('table' if 'table' in item else 'chart' if 'chart' in item else 'canvas' if 'shapes' in item
+                                    else 'image' if 'image' in item else 'bullets')
     if layout not in LAYOUTS:
         raise SlideError(f'{where}: layout must be one of ' + ', '.join(LAYOUTS))
     result = {'layout': layout, 'title': _text(item['title'], f'{where} title', 1000),
@@ -283,6 +289,13 @@ def slide(item, index, where=None):
         result['table'] = [[_text(cell if isinstance(cell, str) else _cell(cell), f'{where} table cell', 300) for cell in row] for row in rows]
     if layout == 'chart':
         result['chart'] = _chart(item.get('chart'), where)
+    if layout == 'image':
+        if not isinstance(item.get('image'), str) or not 1 <= len(item['image']) <= 4096:
+            raise SlideError(f'{where}: an image slide needs image, the path of the PNG or JPEG file it shows')
+        result['image'] = item['image']
+    elif 'image' in item:
+        raise SlideError(f'{where}: image belongs to a slide with "layout": "image" (on a canvas slide a picture is a shape: '
+                         '{"type": "image", "path": ...})')
     if layout == 'canvas':
         if not isinstance(item.get('shapes'), list) or not item['shapes']:
             raise SlideError(f'{where}: a canvas slide needs shapes, a list such as '
@@ -378,6 +391,7 @@ class Deck:
         if self.template is None:
             presentation.slide_width, presentation.slide_height = Inches(self.width), Inches(self.height)
         self.adjusted, self.to_fix, self.count, self.shapes = [], [], 0, 0
+        self.files, self.pictures = None, {}             # files: reads a picture file by its path; pictures: those read so far
         self.margin = .7 if self.width > 11 else .55
         self.inner = self.width - 2 * self.margin
         if self.template is not None:
@@ -389,6 +403,59 @@ class Deck:
             left, area_top, width, height = self.template.area
             return area_top, height, area_top + height + foot
         return top, self.height - top - foot, self.height
+
+    # -- pictures
+    def picture(self, path):
+        """The picture a path names, ready for a slide. "kept:<sha1>" names one the file already holds."""
+        from . import pictures
+        if path in self.pictures:
+            return self.pictures[path]
+        if len(self.pictures) >= pictures.MAX_PER_DECK:
+            raise pictures.PictureError(f'a deck holds at most {pictures.MAX_PER_DECK} different pictures')
+        if path.startswith(pictures.KEPT):
+            from pptx.parts.image import ImagePart
+            wanted = path[len(pictures.KEPT):]
+            blob = next((part.blob for part in self.presentation.part.package.iter_parts()
+                         if isinstance(part, ImagePart) and part.sha1 == wanted), None)
+            if blob is None:
+                raise pictures.PictureError('this picture is no longer in the file; give the path of the picture file instead')
+            found = pictures.held(blob)
+        elif self.files is None:
+            raise pictures.PictureError('picture files cannot be read here')
+        else:
+            found = pictures.prepare(self.files(path))
+        self.pictures[path] = found
+        return found
+
+    def stored(self, raw):
+        """A slide's description as the file keeps it: a picture is named by what the file holds of it, not by where it
+        came from. A path can say a good deal (a user name, a customer's folder) and the file travels."""
+        from . import pictures
+
+        def kept(path):
+            found = self.pictures.get(path) if isinstance(path, str) else None
+            return pictures.KEPT + found['sha1'] if found else path
+
+        def walk(items):
+            if not isinstance(items, list):
+                return items
+            out = []
+            for item in items:
+                if isinstance(item, dict) and item.get('type') == 'image' and 'path' in item:
+                    item = {**item, 'path': kept(item['path'])}
+                elif isinstance(item, dict) and 'shapes' in item:
+                    item = {**item, 'shapes': walk(item['shapes'])}
+                out.append(item)
+            return out
+
+        if not isinstance(raw, dict) or not ('image' in raw or 'shapes' in raw):
+            return raw
+        out = dict(raw)
+        if 'image' in out:
+            out['image'] = kept(out['image'])
+        if 'shapes' in out:
+            out['shapes'] = walk(out['shapes'])
+        return out
 
     # -- small helpers
     def _new(self, background=None, *, with_body=False, blank=False, role=None):
@@ -722,6 +789,43 @@ class Deck:
             self._paragraphs(frame, caption, 12, self.colors['muted'])
         self._notes(slide_, item['notes'])
 
+    def _image(self, item, where):
+        """A picture with the slide to itself: as large as the room allows, a caption under it, and a list beside it when
+        the slide has a body."""
+        from . import pictures
+        try:
+            picture = self.picture(item['image'])
+        except pictures.PictureError as exc:
+            raise SlideError(f'{where}: image: {exc}') from None
+        slide_ = self._new()
+        self._mark(slide_)
+        self._title(slide_, item['title'], top=.6, height=1.05, where=where)
+        top, height, _ = self._content(1.9, .55)
+        left, width = self.margin, self.inner
+        body = [line for line in item['body'] if line.strip()]
+        if body:
+            # The list takes two fifths on the left; the picture keeps the larger part.
+            beside = self.inner * .4
+            sizes = (20, 18, 16, 14, 12)
+            points, fits = fit(body, beside - .2, height, sizes, bullet=True)
+            if not fits:
+                self.adjusted.append(f'{where}: the list beside the picture holds more than fits even at {points} pt; shorten it')
+            elif points != sizes[0]:
+                self.adjusted.append(f'{where}: the list beside the picture was set at {points} pt to fit')
+            frame = self._box(slide_, left, top, beside - .2, height)
+            self._paragraphs(frame, body, points, self.colors['text'], bullet=True)
+            left, width = left + beside + .2, self.inner - beside - .2
+        caption = item['label'].strip()
+        room = height - (.45 if caption else 0)
+        (x, y, w, h), crop = pictures.placed(picture, (left, top, width, room), 'contain')
+        drawing.write(self, slide_.shapes, [{'kind': 'picture', 'x': x, 'y': y, 'w': w, 'h': h, 'crop': crop, 'blob': picture['blob'],
+                                             'alt': caption or item['title'].strip(), 'rot': 0}])
+        if caption:
+            frame = self._box(slide_, left, y + h + .08, width, .37)
+            from pptx.enum.text import PP_ALIGN
+            self._paragraphs(frame, [caption], 12, self.colors['muted'], align=PP_ALIGN.CENTER)
+        self._notes(slide_, item['notes'])
+
     def _canvas(self, item, where):
         shown = item['title_shown']
         slide_ = self._new(blank=not shown)
@@ -733,7 +837,7 @@ class Deck:
         else:
             slide_._element.cSld.set('name', item['title'][:80])  # no title is shown; the slide keeps it as its name
         try:
-            prims, adjusted, to_fix = drawing.canvas(item['shapes'], self.colors, self.width, self.height, top)
+            prims, adjusted, to_fix = drawing.canvas(item['shapes'], self.colors, self.width, self.height, top, self.picture)
         except drawing.DrawingError as exc:
             raise SlideError(f'{where}: {exc}') from None
         drawing.write(self, slide_.shapes, prims)
@@ -1064,16 +1168,17 @@ def template_look(presentation):
     return {'theme': 'template', 'colors': template.colors, 'fonts': None, 'aspect': 'template', 'size': template.size, 'template': template}
 
 
-def deck_for(presentation, stored):
+def deck_for(presentation, stored, files=None):
     """A deck to draw further slides into a presentation that is already written: in the design it was written with, or,
     for a file written from a template or not written here at all, on the file's own layouts and in its own colours."""
     look = template_look(presentation) if stored is None or stored.get('template') else design(stored)
     deck = Deck(presentation, look)
+    deck.files = files
     deck.count = len(presentation.slides._sldIdLst)
     return deck
 
 
-def build(presentation, args):
+def build(presentation, args, files=None):
     """Draw pptx_write's slides into an empty presentation. Returns what to report beside the saved file."""
     slides = args.get('slides')
     if not isinstance(slides, list) or not 1 <= len(slides) <= 100:
@@ -1082,6 +1187,7 @@ def build(presentation, args):
     look = template_look(presentation) if args.get('template') else design(args)
     items = [slide(item, index) for index, item in enumerate(slides)]
     deck = Deck(presentation, look)
+    deck.files = files
     sources = []
     for raw, item in zip(slides, items):
         sources.append((raw, deck.add(item)))
@@ -1090,7 +1196,7 @@ def build(presentation, args):
     # The file keeps what each slide was written from, so that one slide or one shape can be changed later
     # (pptx_edit) without the whole deck going through the model again.
     from . import deckedit
-    deckedit.after_build(presentation, args, sources)
+    deckedit.after_build(presentation, args, [(deck.stored(raw), made) for raw, made in sources])
     layouts = {}
     for item in items:
         layouts[item['layout']] = layouts.get(item['layout'], 0) + 1
@@ -1105,6 +1211,8 @@ def build(presentation, args):
         result['adjusted'] = list(dict.fromkeys(deck.adjusted))[:40]
     if deck.shapes:
         result['design']['shapes'] = deck.shapes
+    if deck.pictures:
+        result['design']['pictures'] = len(deck.pictures)
     if deck.to_fix:
         result['to_fix'] = list(dict.fromkeys(deck.to_fix))[:40]
     if len(items) >= 4 and set(layouts) == {'bullets'}:

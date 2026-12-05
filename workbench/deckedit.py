@@ -28,6 +28,7 @@ MAX_STORED = 3_000_000        # characters of descriptions a file keeps; above t
 MAX_SLIDES = 150
 _PRINTED = {'off': ('x', 'y'), 'ext': ('cx', 'cy'), 'chOff': ('x', 'y'), 'chExt': ('cx', 'cy'), 'xfrm': ('rot', 'flipH', 'flipV'),
             'srgbClr': ('val',), 'alpha': ('val',), 'prstGeom': ('prst',), 'pt': ('x', 'y'), 'ln': ('w',), 'rPr': ('sz',)}
+_EMBED = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed'
 _DESIGN_KEYS = ('theme', 'colors', 'fonts', 'aspect', 'template')
 FORMS = ('{slide, replace: {a slide as in pptx_write}}, {slide, set: {title, body, ...}} (the fields to change), '
          '{slide, delete: true}, {slide, move_before: n}, {insert_before: n, slides: [...]}, '
@@ -48,6 +49,12 @@ def fingerprint(slide):
         tag = element.tag.rsplit('}', 1)[-1] if isinstance(element.tag, str) else ''
         if tag == 't':
             digest.update(b't|' + (element.text or '').encode('utf-8') + b'\n')
+        elif tag == 'blip':
+            # Which picture it is: one that was exchanged since is no longer what the description names.
+            try:
+                digest.update(b'blip|' + slide.part.related_part(element.get(_EMBED)).sha1.encode('ascii') + b'\n')
+            except Exception:                              # linked, not held, or not a picture the library knows
+                digest.update(b'blip|?\n')
         elif tag in _PRINTED:
             values = [element.get(key) or '' for key in _PRINTED[tag]]
             digest.update((tag + '|' + '|'.join('' if value == '0' else value for value in values) + '\n').encode('utf-8'))
@@ -159,6 +166,15 @@ def _walk(items, ident):
     return None
 
 
+def _prune(items):
+    """Take out a group, row, column or grid that was left without shapes: it has nothing to draw."""
+    for item in list(items):
+        if isinstance(item, dict) and isinstance(item.get('shapes'), list):
+            _prune(item['shapes'])
+            if not item['shapes']:
+                items.remove(item)
+
+
 def _unlink(items, ident, dropped):
     """Take out what joined the removed shape: connectors to it, and the edges of a flow that name it."""
     for item in list(items if isinstance(items, list) else ()):
@@ -232,7 +248,7 @@ class _Changes:
             else:
                 before.addprevious(entry)
         if len(made) == 1:
-            self.held[made[0].slide_id] = raw
+            self.held[made[0].slide_id] = deck.stored(raw)
         else:
             self.notes.append(f'{where}: its list went on over {len(made)} slides')
         return made
@@ -301,6 +317,7 @@ def _shape_by_description(changes, index, ident, operation):
         del items[number]
         dropped = []
         _unlink(raw['shapes'], ident, dropped)
+        _prune(raw['shapes'])
         if dropped:
             changes.adjusted.append(f'{_where(index)}: removed with "{ident}", because they joined it: ' + ', '.join(dropped))
         if not raw['shapes']:
@@ -454,7 +471,7 @@ def _add_shapes(changes, index, items):
         return
     deck = changes.builder()
     try:
-        prims, adjusted, to_fix = drawing.canvas(items, deck.colors, deck.width, deck.height, 0.0)
+        prims, adjusted, to_fix = drawing.canvas(items, deck.colors, deck.width, deck.height, 0.0, deck.picture)
     except drawing.DrawingError as exc:
         raise EditError(f'{where}: {exc}') from None
     drawing.write(deck, slide.shapes, prims)
