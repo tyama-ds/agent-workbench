@@ -20,6 +20,7 @@ from pathlib import Path
 
 from aiohttp import ClientSession, ClientTimeout, web
 
+from .filepreview import app_policy
 from .config import Settings, ROOT, COPILOT_PROFILE_ID, SEARCH_KEY_UNSUPPORTED, preview_settings_import, text
 from .engine import Engine, WorkBoardError
 from .questions import QuestionConflict
@@ -60,6 +61,10 @@ def private_directory(path):
 
 class InstanceChanged(ValueError):
     pass
+
+
+class SandboxedPage(web.Response):
+    """A web page made by the work, answered with the policy of filepreview.app_policy instead of the application's own."""
 
 
 class BrowserAuth:
@@ -123,9 +128,15 @@ class BrowserAuth:
                                               'code': 'redaction_capacity'}, status=409)
         except OSError:
             response = web.json_response({'ok': False, 'error': 'ファイルまたはネットワーク操作に失敗しました'}, status=503)
+        if isinstance(response, SandboxedPage):
+            # A web page the work made, shown in a frame of our own page: it carries its own, stricter policy
+            # (no origin, nothing fetched) and may stand in a frame of this application, and of nothing else.
+            response.headers.update({'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
+                                     'X-Frame-Options': 'SAMEORIGIN', 'Cross-Origin-Resource-Policy': 'same-origin'})
+            return response
         response.headers.update({'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
             'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
-            'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
+            'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
             'Cross-Origin-Resource-Policy': 'same-origin'})
         if request.path.startswith('/faces/') and response.status == 200:
             # The pictures of faces are fixed files of the application: the page need not fetch each one again
@@ -363,6 +374,35 @@ def create_app(directory: Path, auth: BrowserAuth, *, client=None):
         return web.json_response({'ok': True, **await engine.slide_picture(
             request.match_info['id'], request.query.get('name'), int(number), grid=request.query.get('grid') == '1')})
 
+    def one_query(request, allowed):
+        if set(request.query) - allowed or any(len(request.query.getall(key)) != 1 for key in request.query):
+            raise ValueError('プレビューの取得条件が不正です')
+
+    async def slide_overview(request):
+        one_query(request, {'name', 'start'})
+        start = request.query.get('start', '1')
+        if re.fullmatch(r'[0-9]{1,4}', start) is None:
+            raise ValueError('スライド番号は整数で指定してください')
+        return web.json_response({'ok': True, **await engine.slide_overview(request.match_info['id'], request.query.get('name'), int(start))})
+
+    async def file_preview(request):
+        # What a file the work saved looks like, as data: the page builds the view from texts, never from markup.
+        one_query(request, {'name'})
+        return web.json_response({'ok': True, **await engine.file_preview(request.match_info['id'], request.query.get('name'))})
+
+    async def app_preview(request):
+        # A web page the work made, for a frame of the application's own page. The answer is a page that is shut off:
+        # see filepreview.app_policy. Scripts run only when the request says so, and only our own page can say so:
+        # a request that comes out of such a frame is of another origin and was refused before it got here.
+        one_query(request, {'name', 'scripts'})
+        if request.query.get('scripts', '0') not in {'0', '1'}:
+            raise ValueError('プレビューの取得条件が不正です')
+        if request.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin' or request.headers.get('Sec-Fetch-Dest', 'iframe') != 'iframe':
+            raise web.HTTPForbidden(text='このページは、アプリのプレビュー枠の中でだけ表示できます')
+        page = await engine.app_page(request.match_info['id'], request.query.get('name'))
+        return SandboxedPage(text=page, content_type='text/html', charset='utf-8',
+                             headers={'Content-Security-Policy': app_policy(request.query.get('scripts') == '1')})
+
     async def work_board(request):
         run_id = request.match_info['id']
         if request.method == 'GET':
@@ -430,6 +470,9 @@ def create_app(directory: Path, auth: BrowserAuth, *, client=None):
     app.router.add_post('/api/memo/proposals/{id}', memo_proposal)
     app.router.add_get('/api/history/search', history_search)
     app.router.add_get('/api/runs/{id}/slide-picture', slide_picture)
+    app.router.add_get('/api/runs/{id}/slide-overview', slide_overview)
+    app.router.add_get('/api/runs/{id}/file-preview', file_preview)
+    app.router.add_get('/api/runs/{id}/app-preview', app_preview)
     app.router.add_get('/api/runs/{id}/work-board', work_board)
     app.router.add_post('/api/runs/{id}/work-board', work_board)
     app.router.add_post('/api/provider-test', provider_test)

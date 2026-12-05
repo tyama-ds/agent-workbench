@@ -1252,32 +1252,42 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                 raise ValueError(str(exc)) from None
         return page
 
-    async def slide_picture(self, run_id, name, slide, grid=False):
-        """For the person at the screen: one slide of a file this work saved, as a picture the application draws.
+    def _saved_files(self, run_id):
+        """The files a piece of work saved, by name, and the reader that may open them: ({name: path}, harness).
 
-        The file is one of those the work lists as saved; no path comes from the request. It is read through the
-        same checks as every file the application reads (the folders that are allowed, the limits on a package).
+        A preview is asked for by the name of a file, never by a path: only what the work lists as saved can be
+        shown, and it is read through the same checks as every file the application reads.
         """
-        from pptx import Presentation
-        from . import slideview
-        if not isinstance(name, str) or not name.lower().endswith('.pptx') or type(slide) is not int or type(grid) is not bool:
-            raise ValueError('プレビューできるのは、この作業が保存した .pptx ファイルです')
         if isinstance(run_id, str) and run_id in self.runs:
             run = self.runs[run_id]
-            path = (run.get('_saved_paths') or {}).get(name.casefold())
-            harness = run.get('_harness')
-        elif isinstance(run_id, str) and run_id in self._archives:
+            return dict(run.get('_saved_paths') or {}), run.get('_harness')
+        if isinstance(run_id, str) and run_id in self._archives:
             self.credentials.check_bindings(self.settings.value['providers'])
             self.credentials.require_usable()
             self._redactor()
             document, _ = self.history.read(run_id, self._redaction.redact)
             files = ((document['run'].get('deliverables') or {}).get('files') or [])
-            path = next((row.get('path') for row in files if isinstance(row, dict) and row.get('name') == name), None)
-            harness = self._file_harness(self.settings.value)   # the folders allowed now, not those of that time
-        else:
-            raise ValueError('選択した実行が見つかりません')
+            found = {row['name'].casefold(): row['path'] for row in files
+                     if isinstance(row, dict) and isinstance(row.get('name'), str) and isinstance(row.get('path'), str)}
+            return found, self._file_harness(self.settings.value)   # the folders allowed now, not those of that time
+        raise ValueError('選択した実行が見つかりません')
+
+    def _saved_file(self, run_id, name, suffixes):
+        if not isinstance(name, str) or not name.lower().endswith(suffixes):
+            raise ValueError('このファイルはプレビューできません')
+        files, harness = self._saved_files(run_id)
+        path = files.get(name.casefold())
         if not isinstance(path, str) or harness is None:
             raise ValueError('このファイルは、この作業が保存したファイルの一覧にありません')
+        return path, files, harness
+
+    async def slide_picture(self, run_id, name, slide, grid=False):
+        """For the person at the screen: one slide of a file this work saved, as a picture the application draws."""
+        from pptx import Presentation
+        from . import slideview
+        if not isinstance(name, str) or not name.lower().endswith('.pptx') or type(slide) is not int or type(grid) is not bool:
+            raise ValueError('プレビューできるのは、この作業が保存した .pptx ファイルです')
+        path, _, harness = self._saved_file(run_id, name, ('.pptx',))
 
         def draw():
             data = ToolExecutor(harness)._load(path, '.pptx')
@@ -1287,6 +1297,92 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         try:
             return await asyncio.to_thread(draw)
         except (HarnessError, slideview.ViewError) as exc:
+            raise ValueError(f'プレビューを作れません: {exc}') from None
+
+    SLIDE_OVERVIEW_STEP, SLIDE_OVERVIEW_WIDTH = 8, 320
+
+    async def slide_overview(self, run_id, name, start=1):
+        """Small pictures of a deck's slides, a few at a time from ``start``, to find a slide by its look."""
+        from pptx import Presentation
+        from . import slideview
+        if type(start) is not int or start < 1:
+            raise ValueError('スライド番号は 1 以上の整数で指定してください')
+        path, _, harness = self._saved_file(run_id, name, ('.pptx',))
+
+        def draw():
+            presentation = Presentation(io.BytesIO(ToolExecutor(harness)._load(path, '.pptx')))
+            total = len(presentation.slides)
+            pictures = []
+            for number in range(start, min(total, start + self.SLIDE_OVERVIEW_STEP - 1) + 1):
+                shot = slideview.render(presentation, number, width=self.SLIDE_OVERVIEW_WIDTH)
+                pictures.append({'slide': number, 'png': base64.b64encode(shot['png']).decode('ascii')})
+            return {'name': name, 'slides': total, 'start': start, 'pictures': pictures}
+        try:
+            return await asyncio.to_thread(draw)
+        except (HarnessError, slideview.ViewError) as exc:
+            raise ValueError(f'プレビューを作れません: {exc}') from None
+
+    def _preview_bytes(self, harness, path, kind):
+        if kind in {'document', 'sheets'}:
+            return ToolExecutor(harness)._load(path, '.docx' if kind == 'document' else '.xlsx')   # with the checks of a package
+        return harness.read_bytes(path)
+
+    async def file_preview(self, run_id, name):
+        """For the person at the screen: what a file this work saved looks like, as plain data for the page."""
+        from . import filepreview
+        kind = filepreview.kind_of(name) if isinstance(name, str) else None
+        if kind is None or kind == 'slides':
+            raise ValueError('このファイルはプレビューできません')
+        path, files, harness = self._saved_file(run_id, name, filepreview.SUFFIXES)
+
+        def read():
+            data = self._preview_bytes(harness, path, kind)
+            if kind == 'document':
+                return filepreview.document(data)
+            if kind == 'sheets':
+                return filepreview.sheets(data)
+            if kind == 'table':
+                return filepreview.table(data, name)
+            if kind == 'picture':
+                return filepreview.picture(data)
+            if kind == 'app':
+                _, included, left_out = filepreview.app(data, self._sibling_reader(path, files, harness))
+                return {'kind': 'app', 'included': included, 'left_out': left_out, **{
+                    key: value for key, value in filepreview.text(data).items() if key != 'kind'}}
+            return filepreview.text(data)
+        try:
+            return {'name': name, **await asyncio.to_thread(read)}
+        except (HarnessError, filepreview.PreviewError) as exc:
+            raise ValueError(f'プレビューを作れません: {exc}') from None
+
+    @staticmethod
+    def _sibling_reader(path, files, harness):
+        """Reads a file a web page names beside itself, if the same work saved it; anything else is not read."""
+        folder = os.path.dirname(path)
+        saved = {os.path.normcase(os.path.normpath(item)): item for item in files.values() if isinstance(item, str)}
+
+        def sibling(relative):
+            found = saved.get(os.path.normcase(os.path.normpath(os.path.join(folder, relative))))
+            if found is None:
+                return None
+            try:
+                return harness.read_bytes(found)
+            except HarnessError:
+                return None
+        return sibling
+
+    async def app_page(self, run_id, name):
+        """A web page this work saved, as one self-contained text for the shut-off frame of the preview."""
+        from . import filepreview
+        if not isinstance(name, str) or filepreview.kind_of(name) != 'app':
+            raise ValueError('プレビューできるのは、この作業が保存した HTML ファイルです')
+        path, files, harness = self._saved_file(run_id, name, filepreview.APP_SUFFIXES)
+
+        def read():
+            return filepreview.app(harness.read_bytes(path), self._sibling_reader(path, files, harness))[0]
+        try:
+            return await asyncio.to_thread(read)
+        except (HarnessError, filepreview.PreviewError) as exc:
             raise ValueError(f'プレビューを作れません: {exc}') from None
 
     def _file_harness(self, config):
@@ -4206,7 +4302,8 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
     # --- looking at a slide (a picture the application draws from the file) --------------------
     def _slide_view_ready(self, run, agent):
         """This agent may be offered pptx_view: slides are part of the work, and its model can be shown a picture."""
-        if not self._slides_relevant(run) or agent.read_only or getattr(agent, '_screen_refused', ''):
+        # A read-only agent (a reviewer) may look too: the picture is drawn from the file and changes nothing.
+        if not self._slides_relevant(run) or getattr(agent, '_screen_refused', ''):
             return False
         profile = next((p for p in run['_config']['providers'] if p['id'] == agent.profile_id), None)
         # The Copilot connection exchanges text only (one JSON envelope per turn): a picture cannot be sent through it.

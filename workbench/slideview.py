@@ -474,11 +474,14 @@ class Painter:
         self.image.paste(image, (round(cx - image.size[0] / 2), round(cy - image.size[1] / 2)), image)
         return True
 
-    def finish(self, grid=False):
+    def finish(self, grid=False, width=None):
         from PIL import Image
         if grid:
             self._grid()
-        image = self.image.resize((self.size[0] // SMOOTH, self.size[1] // SMOOTH), Image.LANCZOS)
+        size = (self.size[0] // SMOOTH, self.size[1] // SMOOTH)
+        if width is not None and width < size[0]:
+            size = (width, max(1, round(size[1] * width / size[0])))     # a small picture for an overview
+        image = self.image.resize(size, Image.LANCZOS)
         output = io.BytesIO()
         image.save(output, 'PNG', optimize=True)
         return output.getvalue(), image.size
@@ -985,12 +988,14 @@ def _backdrop(painter, slide):
                 painter.left_out += 1
 
 
-def render(presentation, number, *, grid=False):
-    """Slide ``number`` (from 1) as a picture: {'png', 'width', 'height', 'slides', 'left_out'}."""
+def render(presentation, number, *, grid=False, width=None):
+    """Slide ``number`` (from 1) as a picture: {'png', 'width', 'height', 'slides', 'left_out'}. ``width``: a smaller
+    picture of that many pixels across."""
     total = len(presentation.slides)
     if type(number) is not int or not 1 <= number <= total:
         raise ViewError(f'slide must be a number from 1 to {total} (the file has {total} slide(s))')
     slide = presentation.slides[number - 1]
+    across = width                                         # of the picture; below, width is the slide's own
     width, height = int(presentation.slide_width or 12192000), int(presentation.slide_height or 6858000)
     scheme = decktheme.scheme_for(slide)
     tokens = (_scheme.set(scheme), _deck.set(presentation), _number.set(number))
@@ -1006,7 +1011,7 @@ def render(presentation, number, *, grid=False):
                 _shape(painter, shape, base)
             except (AttributeError, KeyError, IndexError, TypeError, ValueError, ZeroDivisionError, OverflowError):
                 painter.left_out += 1   # one shape that cannot be read does not cost the picture of the others
-        png, size = painter.finish(grid)
+        png, size = painter.finish(grid, across)
     finally:
         _scheme.reset(tokens[0])
         _deck.reset(tokens[1])

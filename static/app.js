@@ -3337,7 +3337,7 @@ function renderDeliverables(run) {
   if(expected.length)row('依頼されたファイル',...expected.map(name=>element('p',missing.has(name)?'deliverable missing':'deliverable saved',`${missing.has(name)?'未保存':'保存済み'}: ${name.slice(0,120)}`)));
   if(files.length)row('保存されたファイル',...files.map(file=>{
     const item=element('p','deliverable-file');item.append(element('span','deliverable-name',text(file.name).slice(0,120)),element('span','deliverable-by',text(file.by)?`（${text(file.by).slice(0,60)}）`:''));
-    if(/\.pptx$/i.test(text(file.name))){const view=element('button','button minor deliverable-preview','プレビュー');view.type='button';view.dataset.focusKey=`slide-preview:${run.id}:${text(file.name)}`;view.addEventListener('click',()=>openSlidePreview(run.id,text(file.name)));item.appendChild(view);}
+    if(PREVIEW_SUFFIX.test(text(file.name))){const view=element('button','button minor deliverable-preview','プレビュー');view.type='button';view.dataset.focusKey=`slide-preview:${run.id}:${text(file.name)}`;view.addEventListener('click',()=>/\.pptx$/i.test(text(file.name))?openSlidePreview(run.id,text(file.name)):openFilePreview(run.id,text(file.name)));item.appendChild(view);}
     item.appendChild(element('span','deliverable-path',text(file.path).slice(0,400)));return item;}));
   if(review)row('提出前のレビュー',element('p',`deliverable review-${review}`,REVIEW_STATE_LABELS[review]+(resaved.length?` · 指摘のあとに保存し直されたファイル: ${resaved.map(name=>name.slice(0,60)).join('、')}`:'')));
   if(tests)row('テスト',element('p','deliverable',tests));
@@ -3345,8 +3345,9 @@ function renderDeliverables(run) {
 // A picture of a saved deck, one slide at a time. The server draws it from the file; nothing is kept in the page
 // but the slide being shown.
 function openSlidePreview(runId,name) {
-  ui.slidePreview={runId,name,slide:1,slides:0,generation:(ui.slidePreview?.generation||0)};
+  ui.slidePreview={runId,name,slide:1,slides:0,generation:(ui.slidePreview?.generation||0),thumbs:0,loadingThumbs:false};
   $('slidePreviewTitle').textContent=`スライドのプレビュー: ${name.slice(0,80)}`;$('slidePreviewImage').hidden=true;$('slidePreviewImage').removeAttribute('src');
+  $('slidePreviewThumbs').replaceChildren();$('slidePreviewThumbs').hidden=true;$('slidePreviewOverview').setAttribute('aria-expanded','false');$('slidePreviewOverview').textContent='一覧を表示';
   if(!$('slidePreviewDialog').open)$('slidePreviewDialog').showModal();
   void loadSlidePreview();
 }
@@ -3365,6 +3366,105 @@ async function loadSlidePreview() {
   }
   $('slidePreviewCount').textContent=view.slides?`${view.slide} / ${view.slides}`:'';
   $('slidePreviewPrev').disabled=view.slide<=1;$('slidePreviewNext').disabled=!view.slides||view.slide>=view.slides;
+  markSlideThumb();
+}
+// Small pictures of every slide, fetched a few at a time while the list is open.
+function markSlideThumb() {
+  const view=ui.slidePreview;if(!view)return;
+  for(const button of $('slidePreviewThumbs').querySelectorAll('button[data-slide]'))button.setAttribute('aria-current',Number(button.dataset.slide)===view.slide?'true':'false');
+}
+function toggleSlideOverview() {
+  const view=ui.slidePreview,list=$('slidePreviewThumbs'),button=$('slidePreviewOverview');if(!view)return;
+  list.hidden=!list.hidden;button.setAttribute('aria-expanded',String(!list.hidden));button.textContent=list.hidden?'一覧を表示':'一覧を隠す';
+  if(!list.hidden)void loadSlideThumbs();
+}
+async function loadSlideThumbs() {
+  const view=ui.slidePreview,list=$('slidePreviewThumbs');if(!view||view.loadingThumbs)return;view.loadingThumbs=true;
+  try {
+    while(ui.slidePreview===view&&!list.hidden&&(!view.slides||view.thumbs<view.slides)) {
+      const result=await api(`/api/runs/${encodeURIComponent(view.runId)}/slide-overview?name=${encodeURIComponent(view.name)}&start=${view.thumbs+1}`);
+      if(ui.slidePreview!==view)return;
+      const pictures=Array.isArray(result.pictures)?result.pictures:[];if(!pictures.length)break;
+      for(const picture of pictures) {
+        if(!Number.isInteger(picture.slide)||typeof picture.png!=='string'||!/^[A-Za-z0-9+/=]+$/.test(picture.png))continue;
+        const button=element('button','slide-thumb');button.type='button';button.dataset.slide=String(picture.slide);button.title=`${picture.slide} 枚目を表示`;
+        const image=document.createElement('img');image.src=`data:image/png;base64,${picture.png}`;image.alt=`${picture.slide} 枚目`;
+        button.append(image,element('span','',String(picture.slide)));
+        button.addEventListener('click',()=>{if(ui.slidePreview!==view)return;view.slide=picture.slide;void loadSlidePreview();});
+        list.appendChild(button);view.thumbs=Math.max(view.thumbs,picture.slide);
+      }
+      if(Number.isInteger(result.slides))view.slides=view.slides||result.slides;
+      markSlideThumb();
+    }
+  } catch(error) {
+    if(ui.slidePreview===view)$('slidePreviewStatus').textContent=error.message||'一覧を取得できませんでした。';
+  } finally { view.loadingThumbs=false; }
+}
+// What another kind of saved file looks like: a document, a workbook, a text, a picture, or a web page the work made.
+// The server sends plain data (texts and lists of texts) and the view is built from it here; only a web page is shown
+// as it is, inside a frame that has no origin, fetches nothing and runs no script unless the box is ticked.
+const previewText=value=>typeof value==='string'?value:typeof value==='number'?String(value):'';
+const PREVIEW_SUFFIX=/\.(pptx|docx|xlsx|txt|md|json|py|js|ts|css|xml|ya?ml|ini|toml|log|sql|sh|bat|ps1|svg|jsx|tsx|c|cpp|h|java|go|rs|rb|php|r|csv|tsv|html?|png|jpe?g)$/i;
+const PREVIEW_HELP={document:'文書の見出し・段落・表を、順番どおりに表示しています（Word は起動しません）。書式は反映されません。',sheets:'セルに入っている値をそのまま表示しています（Excel は起動しません）。数式は計算せず、式のまま表示します。',text:'ファイルの中身をテキストとして表示しています。',table:'表として表示しています。',picture:'保存された画像です。',app:'作業が作った HTML を、外から切り離した枠の中に表示しています。枠の中からは、通信・保存・別ウィンドウ・このアプリの操作はできません。インターネット上の部品（CDN のスクリプトや画像）は読み込みません。'};
+function previewTable(rows) {
+  const table=element('table','file-preview-table'),body=document.createElement('tbody');
+  for(const row of Array.isArray(rows)?rows:[]){const line=document.createElement('tr');for(const cell of Array.isArray(row)?row:[])line.appendChild(element('td','',previewText(cell)));body.appendChild(line);}
+  table.appendChild(body);return table;
+}
+function openFilePreview(runId,name) {
+  ui.filePreview={runId,name,generation:(ui.filePreview?.generation||0)+1,result:null,source:false};
+  $('filePreviewTitle').textContent=`プレビュー: ${name.slice(0,80)}`;$('filePreviewHelp').textContent='';$('filePreviewBody').replaceChildren();$('filePreviewTools').hidden=true;
+  $('filePreviewScripts').checked=false;$('filePreviewSource').setAttribute('aria-pressed','false');$('filePreviewStatus').textContent='読み込んでいます…';
+  if(!$('filePreviewDialog').open)$('filePreviewDialog').showModal();
+  void loadFilePreview();
+}
+async function loadFilePreview() {
+  const view=ui.filePreview;if(!view)return;const generation=view.generation;
+  try {
+    const result=await api(`/api/runs/${encodeURIComponent(view.runId)}/file-preview?name=${encodeURIComponent(view.name)}`);
+    if(ui.filePreview!==view||generation!==view.generation)return;
+    view.result=result;renderFilePreview();
+  } catch(error) {
+    if(ui.filePreview!==view||generation!==view.generation)return;
+    $('filePreviewStatus').textContent=error.message||'プレビューを取得できませんでした。';
+  }
+}
+function renderFilePreview() {
+  const view=ui.filePreview,result=view&&view.result,body=$('filePreviewBody');if(!result)return;
+  body.replaceChildren();body.className=`file-preview-body kind-${/^[a-z]+$/.test(previewText(result.kind))?result.kind:'text'}`;
+  $('filePreviewHelp').textContent=PREVIEW_HELP[result.kind]||'';$('filePreviewTools').hidden=result.kind!=='app';
+  const notes=[];
+  if(result.kind==='document') {
+    for(const block of Array.isArray(result.blocks)?result.blocks:[]) {
+      if(block.type==='heading')body.appendChild(element(`h${Math.min(6,Math.max(3,Number(block.level)+3||3))}`,`doc-heading level-${Math.min(9,Math.max(0,Number(block.level)||0))}`,previewText(block.text)));
+      else if(block.type==='table')body.appendChild(previewTable(block.rows));
+      else body.appendChild(element('p',block.type==='item'?'doc-item':'',previewText(block.text)));
+    }
+    if(!body.childElementCount)body.appendChild(element('p','muted','この文書には文章がありません。'));
+  } else if(result.kind==='sheets') {
+    for(const sheet of Array.isArray(result.sheets)?result.sheets:[]) {
+      body.appendChild(element('h3','sheet-name',previewText(sheet.name)));
+      body.appendChild(Array.isArray(sheet.rows)&&sheet.rows.length?previewTable(sheet.rows):element('p','muted','（空のシート）'));
+      if(sheet.truncated)body.appendChild(element('p','muted small','このシートは一部だけを表示しています。'));
+    }
+  } else if(result.kind==='table') {
+    body.appendChild(previewTable(result.rows));
+  } else if(result.kind==='picture'&&typeof result.data==='string'&&/^[A-Za-z0-9+/=]+$/.test(result.data)&&['png','jpeg'].includes(result.format)) {
+    const image=document.createElement('img');image.src=`data:image/${result.format};base64,${result.data}`;image.alt=view.name;body.appendChild(image);
+  } else if(result.kind==='app'&&!view.source) {
+    const scripts=$('filePreviewScripts').checked,frame=document.createElement('iframe');
+    // The frame is shut off twice: by this attribute, and by the policy the server sends with the page.
+    frame.setAttribute('sandbox',scripts?'allow-scripts':'');frame.setAttribute('referrerpolicy','no-referrer');frame.title=`${view.name} のプレビュー`;
+    frame.src=`/api/runs/${encodeURIComponent(view.runId)}/app-preview?name=${encodeURIComponent(view.name)}&scripts=${scripts?1:0}`;
+    body.appendChild(frame);
+    if(Array.isArray(result.included)&&result.included.length)notes.push(`同じ作業が保存したファイルを組み込みました: ${result.included.map(item=>previewText(item).slice(0,60)).join('、')}`);
+    if(Array.isArray(result.left_out)&&result.left_out.length)notes.push(`読み込まなかった部品: ${result.left_out.map(item=>previewText(item).slice(0,60)).join('、')}`);
+    if(!scripts)notes.push('スクリプトは止めてあります。動きを確かめるときだけ「スクリプトを動かす」にチェックを入れてください。');
+  } else {
+    body.appendChild(element('pre','file-preview-text',previewText(result.text)));
+  }
+  if(result.truncated)notes.push('大きいため、一部だけを表示しています。');
+  $('filePreviewStatus').textContent=notes.join(' ');
 }
 function stepSlidePreview(step) {
   const view=ui.slidePreview;if(!view||!view.slides)return;
@@ -3574,7 +3674,12 @@ async function initialize() {
   $('memoProposalNotice').addEventListener('click',openMemoProposals);$('closeMemoProposals').addEventListener('click',()=>$('memoProposalDialog').close());
   $('closeSlidePreview').addEventListener('click',()=>$('slidePreviewDialog').close());$('slidePreviewPrev').addEventListener('click',()=>stepSlidePreview(-1));$('slidePreviewNext').addEventListener('click',()=>stepSlidePreview(1));$('slidePreviewGrid').addEventListener('change',()=>void loadSlidePreview());
   $('slidePreviewDialog').addEventListener('keydown',event=>{if(event.key==='ArrowLeft'){event.preventDefault();stepSlidePreview(-1);}else if(event.key==='ArrowRight'){event.preventDefault();stepSlidePreview(1);}});
-  $('slidePreviewDialog').addEventListener('close',()=>{ui.slidePreview=null;$('slidePreviewImage').removeAttribute('src');$('slidePreviewImage').hidden=true;});
+  $('slidePreviewDialog').addEventListener('close',()=>{ui.slidePreview=null;$('slidePreviewImage').removeAttribute('src');$('slidePreviewImage').hidden=true;$('slidePreviewThumbs').replaceChildren();});
+  $('slidePreviewOverview').addEventListener('click',toggleSlideOverview);
+  $('closeFilePreview').addEventListener('click',()=>$('filePreviewDialog').close());
+  $('filePreviewDialog').addEventListener('close',()=>{if($('filePreviewDialog').open)return;ui.filePreview=null;$('filePreviewBody').replaceChildren();});
+  $('filePreviewScripts').addEventListener('change',()=>{if(ui.filePreview)renderFilePreview();});
+  $('filePreviewSource').addEventListener('click',()=>{const view=ui.filePreview;if(!view)return;view.source=!view.source;$('filePreviewSource').setAttribute('aria-pressed',String(view.source));$('filePreviewSource').textContent=view.source?'画面を表示':'ソースを表示';renderFilePreview();});
   $('historySearchForm').addEventListener('submit',searchHistory);
   $('settingsForm').addEventListener('invalid',event=>{const card=event.target.closest('.profile-editor');if(card&&card.querySelector('.profile-content').hidden)card.querySelector('[data-readonly]').click();},true);
   $('addProfile').addEventListener('click',()=>{const indexes=[...$('profilesEditor').children].map(node=>Number(node.dataset.index));const index=Math.max(-1,...indexes)+1;appendProfile({id:`profile-${index+1}`,label:'新しいプロファイル',kind:'local',base_url:'http://127.0.0.1:11434/v1',model:'',api_key_env:'',proxy_url:'',enabled:true,request_timeout_seconds:180,context_window_tokens:0},index,true,false);refreshFallbackChoices();markSettingsDirty();});
