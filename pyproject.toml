@@ -21,6 +21,9 @@ agent-workbench = "workbench.server:main"
 [tool.setuptools]
 packages = ["workbench"]
 
+[tool.setuptools.package-data]
+workbench = ["builtin_skills/*/SKILL.md"]
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]

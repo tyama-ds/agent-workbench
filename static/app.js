@@ -705,10 +705,18 @@ function validSkillsCatalog(value,action) {
     Array.isArray(value.skills)&&Array.isArray(value.errors)&&
     value.skills.every(item=>strings(item,['id','name','description','path','base_directory','sha256'])&&item.id&&item.name&&/^[a-f0-9]{64}$/.test(item.sha256))&&
     new Set(value.skills.map(item=>item.id)).size===value.skills.length&&
-    value.errors.every(item=>strings(item,['path','error']));
+    value.errors.every(item=>strings(item,['path','error']))&&
+    (value.builtin===undefined||(Array.isArray(value.builtin)&&value.builtin.every(item=>strings(item,['id','name','description','sha256'])&&item.name)));
 }
 function displaySkillsCatalog(value) {
   const list=$('skillsList'),errors=$('skillsErrors');list.replaceChildren();errors.replaceChildren();
+  for(const skill of value.builtin||[]){
+    const row=element('li');row.append(element('strong','',skill.name+'（アプリ内蔵）'),element('p','small',skill.description));
+    const details=element('details');details.append(element('summary','','使われ方と版を確認'),
+      element('p','field-help',skill.name==='slide-craft'?'スライドを作る作業では、指定しなくても全担当の指示に入ります（依頼文でスライド用の別のスキルを「$名前」で指定したときは、そちらだけを使います）。':'依頼文に「$'+skill.name+'」と書くと使われます。'),
+      element('p','field-help','アプリに同梱の手順です（フォルダーの設定は不要）。'),
+      element('p','field-help','SHA-256: '+skill.sha256));row.append(details);list.append(row);
+  }
   for(const skill of value.skills){
     const row=element('li');row.append(element('strong','',skill.name),element('p','small',skill.description));
     const details=element('details');details.append(element('summary','','場所と読み込んだ版を確認'),
@@ -719,7 +727,8 @@ function displaySkillsCatalog(value) {
   for(const issue of value.errors){
     const row=element('li','error');row.append(element('strong','',issue.path||'スキルの探索'),element('p','small',issue.error));errors.append(row);
   }
-  const message=value.skills.length?`${value.skills.length} 件のスキルを確認しました。`:'読み込めるスキルはありません。';
+  const message=(value.skills.length?`${value.skills.length} 件のスキルを確認しました。`:'読み込めるスキルはありません。')+
+    ((value.builtin||[]).length?'（このほかに、アプリ内蔵のスキルが '+value.builtin.length+' 件あります）':'');
   inlineStatus($('skillsStatus'),message+(value.errors.length?` 読込エラー ${value.errors.length} 件を確認してください。`:'')+
     ' 保存済み設定での確認です。実行中の作業には反映しません。',value.errors.length>0);
 }

@@ -30,6 +30,7 @@ from .turn_engine import TurnWorkMixin, PLAN_TOOL_NAMES, PLAN_NUDGE
 from .verification import VerificationMixin, RUN_TESTS_TOOL
 from . import personas, screen, slides as slide_design, sources, statdata
 from .harness import HarnessError, PathHarness, ToolExecutor
+from . import skills as skill_files
 from .skills import SkillCatalog
 from .dependencies import WorkerDependenciesMixin, DependencyBlocked
 from .hierarchy import AgentHierarchyMixin, UnitChanged
@@ -1169,7 +1170,43 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         """How to build a deck, once slides are part of the work and files can be written."""
         if not (run['_config']['paths']['write_roots'] and self._slides_relevant(run)):
             return ''
-        return slide_design.SLIDES_POLICY + (slide_design.TEMPLATE_POLICY if run['_config'].get('slides', {}).get('template') else '')
+        return (slide_design.SLIDES_POLICY + (slide_design.TEMPLATE_POLICY if run['_config'].get('slides', {}).get('template') else '')
+                + self._slide_skill_policy(run))
+
+    def _slide_skill(self, run):
+        """The built-in procedure for decks. It stays out when the request names it (its text is then with the named
+        skills) and when the request names a slide skill of the human's own: the human has chosen the procedure for
+        this deck, and two procedures side by side would only contradict each other."""
+        item = skill_files.builtin_skill(skill_files.SLIDE_SKILL)
+        named, catalog = (run.get('_named_skills') or ([], []))[0], run.get('_skill_catalog')
+        if item is None or item['id'] in named:
+            return None
+        for skill_id in named if catalog is not None else ():
+            chosen = catalog.read(skill_id)
+            if slide_design.mentions_slides(chosen['name'] + ' ' + chosen['description']):
+                return None
+        return item
+
+    def _slide_skill_policy(self, run):
+        item = self._slide_skill(run)
+        if item is None:
+            return ''
+        return (f"\nBuilt-in skill ${item['name']}: the application's own procedure for making and finishing a deck. Follow it "
+                'when you plan, write, check or review slides, and pass on to a worker what applies to its part. Where the '
+                "human's request, a skill the human named or a company template says otherwise, that comes first. It is a "
+                'procedure, not a permission.\n'
+                f"--- skill ${item['name']} ---\n{skill_files.body(item['content'])}\n--- end of skill ${item['name']} ---\n")
+
+    def _slide_skill_said(self, run, agent_id):
+        """Said once where the human follows the work: the built-in slide procedure is now part of every agent's instructions."""
+        if run.get('_slide_skill_noted') or not self._slides_policy(run):
+            return
+        item = self._slide_skill(run)
+        if item is None:
+            return
+        run['_slide_skill_noted'] = True
+        self.event(run['id'], agent_id, 'skill', f"スライド作成の内蔵スキル ${item['name']} を、全担当の指示に入れました"
+                                                 f"（SHA256 {item['sha256'][:12]}…）")
 
     @staticmethod
     def _slides_relevant(run):
@@ -1394,6 +1431,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         """Explicit settings preview; never rescan from the state polling path."""
         config = copy.deepcopy(self.settings.value)
         value = SkillCatalog(self._file_harness(config)).public()
+        value['builtin'] = skill_files.builtin()          # what comes with the application, listed apart from the folders' skills
         # HTTP discovery runs off-loop; its caller masks on the owning loop so
         # secret rotation/history state are never mutated by a reader thread.
         return self._redact_tree(value) if redact else value
@@ -1500,6 +1538,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
             self.event(run_id, leads[0].id, 'skill', '依頼文で指定されたスキルを、全担当の指示に最初から入れました: '
                        + self.redact('、'.join(names) or 'なし')
                        + (f"（長いため read_skill で読むもの: {self.redact('、'.join('$' + name for name in later))}）" if later else ''))
+        self._slide_skill_said(run, leads[0].id)
         for lead in leads:
             self.enqueue(lead, task, human=True)
         public_run = self._redact_tree({k: v for k, v in run.items() if not k.startswith('_')} | self._run_diagnostics(run))
@@ -1693,6 +1732,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         self._pdf_mentioned(run, content)
         if slide_design.mentions_slides(content):
             run['_slides_touched'] = True
+            self._slide_skill_said(run, agent.id)
         self._tests_note_request(run, content)
         self._outputs_note_request(run, content)
         run['status'] = 'running'
@@ -3938,6 +3978,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
             return self._urls_seen(run, result)
         if name.startswith('pptx_'):
             run['_slides_touched'] = True
+            self._slide_skill_said(run, agent.id)
         if name == 'pptx_view':
             self._slide_view_require(run, agent)
         self._source_check(run, agent, name, args)

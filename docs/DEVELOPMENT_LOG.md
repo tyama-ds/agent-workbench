@@ -4,7 +4,7 @@ Historical PR handoff evidence, source/run/artifact links and exact snapshot pro
 are available in the [verification evidence index](evidence/README.md). The current PR
 overview keeps only the latest head’s checks; archived claims retain their original scope.
 
-## 0.1.1.dev107 — Slides: changing a part, diagrams, a company template, pictures, alignment, previews, icons (2026-12-05)
+## 0.1.1.dev107 — Slides: changing a part, diagrams, a company template, pictures, alignment, previews, icons, a built-in skill (2026-12-05)
 
 Request: seven proposals for the slide work, all to be done, in the
 recommended order.
@@ -61,9 +61,32 @@ recommended order.
    of the application, as shapes in the colour asked for. Nothing is
    fetched and no picture is stored. `workbench/icons.py`.
 
+8. **A skill for decks that comes with the application.** Request after
+   the seven: "slides are still not quite there; make a skill for making
+   and finishing slides and have it pre-installed."
+   `workbench/builtin_skills/slide-craft/SKILL.md` (Japanese) is the
+   procedure: decide the reader, the conclusion and one message per
+   slide before writing; titles that state the message; which layout or
+   diagram suits which content (bullets last); four canvas patterns to
+   reuse (cards with icons, a row of figures, now → next, steps with
+   captions); write once, read `to_fix` / `adjusted` / `to_polish`, look
+   with `pptx_view`, correct with `pptx_edit`; a check before handing
+   over. Once slides are part of a piece of work (the request or a later
+   message names slides, or a pptx tool is used) its text is part of
+   every agent's instructions, and the run log says so once. It stays
+   out when the request names it (it is then with the named skills) and
+   when the request names a slide skill of the human's own. Work that is
+   not about slides is unchanged: no text, no `read_skill` tool, the
+   same catalog. The settings screen lists it apart ("アプリ内蔵").
+   Cost: about 6,500 characters more in each agent's instructions of a
+   slide work.
+
 - New tests: `tests/test_slide_edit.py`, `test_slide_diagrams.py`,
   `test_slide_template.py`, `test_slide_pictures.py`,
-  `test_slide_arrange.py`, `test_file_preview.py`, `test_slide_icons.py`.
+  `test_slide_arrange.py`, `test_file_preview.py`, `test_slide_icons.py`,
+  `test_builtin_skills.py` (every example of the skill is written with
+  `pptx_write` in each theme and must come back without `to_fix`,
+  `adjusted` or `to_polish`).
 - Checked here: written decks converted with LibreOffice and compared
   with the application's own picture (canvas, diagrams, template decks,
   pictures with crop, icons); the preview dialogs and the shut-off frame
@@ -73,8 +96,10 @@ recommended order.
 - Not verified: everything in PowerPoint itself on Windows (free forms
   of icons and diagrams, a real company template, cropped pictures, the
   custom XML part surviving a save in PowerPoint), text widths with
-  Windows fonts, a model with vision using `pptx_view`, and weaker
-  models choosing the new forms of `pptx_edit`.
+  Windows fonts, a model with vision using `pptx_view`, weaker models
+  choosing the new forms of `pptx_edit`, and whether real models make
+  better decks with the built-in skill (its examples were drawn and
+  looked at here; no model was run with it).
 
 ## 0.1.1.dev106 — Shapes placed freely on a slide, drawings, and a picture of the slide (2026-12-04)
 

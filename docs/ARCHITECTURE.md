@@ -1358,3 +1358,18 @@ the save result. The engine shows the long form of `pptx_write` and
 - **Icons** (`workbench/icons.py`): SVG fragments on a 24 x 24 grid,
   drawn through the same `drawing.svg` path as a model's own SVG, so an
   icon is a group of shapes with no new writer code.
+- **The built-in skill** (`workbench/skills.py`, `builtin()`,
+  `builtin_skill(name)`): `workbench/builtin_skills/<name>/SKILL.md` is
+  read once per process, straight from the application's own folder
+  (which the path rules deny to agents) and parsed with the same front
+  matter reader as any skill. It is not part of `SkillCatalog.public()`
+  (the skills of the read folders, their limits and the `read_skill`
+  tool are as before); `SkillCatalog.read` and `named` know it by its id
+  `sha256("builtin:" + name)`. `Engine._slides_policy` appends
+  `_slide_skill_policy(run)`: the body of `slide-craft` without its
+  front matter, unless `_slide_skill(run)` finds it among the named
+  skills or finds a named skill whose name or description mentions
+  slides. `_slide_skill_said` writes the one line of the run log from
+  the three places slides become part of a run (its start, a later
+  message, a pptx tool). `Engine.skill_catalog()` adds `builtin` for the
+  settings screen.
