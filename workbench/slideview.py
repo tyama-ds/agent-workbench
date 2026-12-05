@@ -11,20 +11,20 @@ not decoded here). The outlines, places, colours and the order of the shapes are
 """
 from __future__ import annotations
 
+import contextvars
 import io
 import math
 import os
 import unicodedata
 from pathlib import Path
 
+from . import decktheme
+
 WIDTH = 1280                 # pixels of the picture's longer side
 SMOOTH = 2                   # drawn this much larger and then made smaller, for smooth edges
 MAX_DRAWN = 3000             # shapes of one slide that are drawn; the rest is left out and counted
-UNIT_EMU = 7620              # one canvas unit (see drawing.UNIT) in the format's own measure
 DEFAULT_FILL, DEFAULT_LINE, DEFAULT_TEXT = '4F81BD', '385D8A', '000000'
-SCHEME = {'bg1': 'FFFFFF', 'lt1': 'FFFFFF', 'tx1': '000000', 'dk1': '000000', 'bg2': 'EEECE1', 'lt2': 'EEECE1', 'tx2': '1F497D',
-          'dk2': '1F497D', 'accent1': '4F81BD', 'accent2': 'C0504D', 'accent3': '9BBB59', 'accent4': '8064A2', 'accent5': '4BACC6',
-          'accent6': 'F79646', 'hlink': '0000FF', 'folHlink': '800080'}
+SCHEME = decktheme.scheme_of(None)      # the colours a file is drawn in when its theme cannot be read
 # Fonts by family, the first that is installed is used: (regular, bold or None). A family without a bold file is
 # drawn bold by a thicker stroke, so that Japanese text never falls to a bold font that has no Japanese letters.
 _FAMILIES = (('YuGothM.ttc', 'YuGothB.ttc'), ('meiryo.ttc', 'meiryob.ttc'), ('msgothic.ttc', None),
@@ -32,8 +32,13 @@ _FAMILIES = (('YuGothM.ttc', 'YuGothB.ttc'), ('meiryo.ttc', 'meiryob.ttc'), ('ms
              ('NotoSansJP-Regular.otf', 'NotoSansJP-Bold.otf'), ('ipagp.ttf', None), ('ipag.ttf', None), ('TakaoPGothic.ttf', None),
              ('VL-PGothic-Regular.ttf', None), ('wqy-zenhei.ttc', None), ('Hiragino Sans GB.ttc', None), ('AppleGothic.ttf', None),
              ('DejaVuSans.ttf', 'DejaVuSans-Bold.ttf'), ('arial.ttf', 'arialbd.ttf'))
+MAX_PICTURE_BYTES, MAX_PICTURE_PIXELS = 20_000_000, 40_000_000      # a picture inside the file that is larger stays a grey box
 _fonts: dict = {}
 _files: dict = {}
+# What the slide being drawn inherits: the colours of its theme, the presentation it is part of, its number.
+_scheme: contextvars.ContextVar = contextvars.ContextVar('scheme', default=None)
+_deck: contextvars.ContextVar = contextvars.ContextVar('deck', default=None)
+_number: contextvars.ContextVar = contextvars.ContextVar('number', default=None)
 
 
 class ViewError(ValueError):
@@ -91,31 +96,7 @@ def _rgb(value):
 
 def _colour(holder):
     """(RRGGBB, opacity) of the colour element inside ``holder`` (a fill, a line's fill, a gradient stop), or None."""
-    from pptx.oxml.ns import qn
-    if holder is None:
-        return None
-    for child in holder:
-        tag = child.tag
-        if tag == qn('a:srgbClr'):
-            value = (child.get('val') or '').upper()
-        elif tag == qn('a:schemeClr'):
-            value = SCHEME.get(child.get('val') or '', '808080')
-        elif tag == qn('a:sysClr'):
-            value = (child.get('lastClr') or ('FFFFFF' if child.get('val') == 'window' else '000000')).upper()
-        elif tag == qn('a:prstClr'):
-            value = {'black': '000000', 'white': 'FFFFFF', 'red': 'FF0000', 'green': '008000', 'blue': '0000FF', 'yellow': 'FFFF00',
-                     'gray': '808080', 'grey': '808080'}.get(child.get('val') or '', '808080')
-        else:
-            continue
-        if len(value) != 6 or any(char not in '0123456789ABCDEF' for char in value):
-            value = '808080'
-        alpha = child.find(qn('a:alpha'))
-        try:
-            share = 1.0 if alpha is None else min(1.0, max(0.0, int(alpha.get('val')) / 100000))
-        except (TypeError, ValueError):
-            share = 1.0
-        return value, share
-    return None
+    return decktheme.colour(holder, _scheme.get() or SCHEME)
 
 
 def _fill(properties, styled):
@@ -357,6 +338,7 @@ class Painter:
         self.image = Image.new('RGB', self.size, _rgb(background))
         self.draw = ImageDraw.Draw(self.image)
         self.background, self.drawn, self.left_out = background, 0, 0
+        self.unit = slide_height / 900                            # one canvas unit in the file's own measure
 
     # geometry in pixels from here on
     def fill(self, parts, fill):
@@ -462,6 +444,30 @@ class Painter:
             cx, cy = left + width / 2, top + max(height, total) / 2
             self.image.paste(turned, (round(cx - turned.size[0] / 2), round(cy - turned.size[1] / 2)), turned)
 
+    def picture(self, blob, corners, turn=0.0):
+        """A picture of the file (PNG, JPEG, GIF or BMP) inside the frame whose corners are given in pixels.
+        Returns False when it is not drawn: another format, too large, or not a picture at all."""
+        from PIL import Image
+        if not blob or len(blob) > MAX_PICTURE_BYTES:
+            return False
+        try:
+            with Image.open(io.BytesIO(blob)) as source:
+                if source.format not in {'PNG', 'JPEG', 'GIF', 'BMP'} or source.size[0] * source.size[1] > MAX_PICTURE_PIXELS:
+                    return False
+                image = source.convert('RGBA')
+        except Exception:                                  # whatever the image library says about bytes that are no picture
+            return False
+        (x0, y0), (x1, y1), (x2, y2) = corners             # top left, top right, bottom left of the frame
+        width, height = math.hypot(x1 - x0, y1 - y0), math.hypot(x2 - x0, y2 - y0)
+        if width < 1 or height < 1 or width > 4 * self.size[0] or height > 4 * self.size[1]:
+            return False
+        image = image.resize((max(1, round(width)), max(1, round(height))), Image.LANCZOS)
+        if abs(turn) > .01:
+            image = image.rotate(-turn, expand=True, resample=Image.BICUBIC)
+        cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+        self.image.paste(image, (round(cx - image.size[0] / 2), round(cy - image.size[1] / 2)), image)
+        return True
+
     def finish(self, grid=False):
         from PIL import Image
         if grid:
@@ -478,7 +484,7 @@ class Painter:
         ink = (255, 255, 255) if dark else (0, 0, 0)
         layer = Image.new('RGBA', self.size, (0, 0, 0, 0))
         pen = ImageDraw.Draw(layer)
-        step = 100 * UNIT_EMU * self.k
+        step = 100 * self.unit * self.k
         font, _ = _font(11 * SMOOTH)
         for index in range(1, int(self.size[0] / step) + 1):
             x = index * step
@@ -595,31 +601,52 @@ def _wrap(text, font, width):
 
 # --- reading a slide ----------------------------------------------------------------------------
 
-def _paragraphs(frame, default_points, default_colour, default_align='left'):
-    """A text frame's paragraphs as the painter takes them."""
+def _paragraphs(frame, default_points, default_colour, default_align='left', styles=(), scale=1.0):
+    """A text frame's paragraphs as the painter takes them. ``styles``: what the text inherits (decktheme.text_chain)."""
     from pptx.enum.text import PP_ALIGN
     from pptx.oxml.ns import qn
     rows = []
     for paragraph in frame.paragraphs:
-        runs = list(paragraph.runs)
-        text = ''.join(run.text for run in runs) if runs else paragraph.text
-        points, colour, bold = default_points, default_colour, False
-        for run in runs:
+        properties = paragraph._p.find(qn('a:pPr'))
+        try:
+            level = int(properties.get('lvl') or 0) if properties is not None else 0
+        except ValueError:
+            level = 0
+        given = decktheme.inherited(styles, level, _scheme.get() or SCHEME) if styles else {}
+        pieces = []
+        for child in paragraph._p:
+            if child.tag == qn('a:r'):
+                pieces.append(''.join(node.text or '' for node in child.findall(qn('a:t'))))
+            elif child.tag == qn('a:br'):
+                pieces.append('\n')
+            elif child.tag == qn('a:fld'):
+                # A field shows what the program fills in: the slide's number is known here, the rest stands as written.
+                number = _number.get()
+                pieces.append(str(number) if child.get('type') == 'slidenum' and number else ''.join(node.text or '' for node in child.findall(qn('a:t'))))
+        text = ''.join(pieces)
+        points, colour, bold = given.get('size', default_points), given.get('colour', default_colour), given.get('bold', False)
+        for run in paragraph.runs:
             try:
                 if run.font.size is not None:
                     points = run.font.size.pt
-                bold = bool(run.font.bold)
+                if run.font.bold is not None:
+                    bold = bool(run.font.bold)
                 found = _colour(run._r.find(qn('a:rPr')).find(qn('a:solidFill'))) if run._r.find(qn('a:rPr')) is not None else None
                 if found:
                     colour = found[0]
             except (AttributeError, ValueError):
                 pass
             break   # a paragraph is drawn in the look of its first run
-        align = {PP_ALIGN.CENTER: 'center', PP_ALIGN.RIGHT: 'right', PP_ALIGN.LEFT: 'left', PP_ALIGN.JUSTIFY: 'left'}.get(paragraph.alignment, default_align)
-        properties = paragraph._p.find(qn('a:pPr'))
-        bullet = properties is not None and properties.find(qn('a:buChar')) is not None and bool(text.strip())
+        align = {PP_ALIGN.CENTER: 'center', PP_ALIGN.RIGHT: 'right', PP_ALIGN.LEFT: 'left', PP_ALIGN.JUSTIFY: 'left'}.get(
+            paragraph.alignment, given.get('align', default_align))
+        bullet = given.get('bullet', False)
+        if properties is not None:
+            if properties.find(qn('a:buNone')) is not None:
+                bullet = False
+            elif properties.find(qn('a:buChar')) is not None or properties.find(qn('a:buAutoNum')) is not None:
+                bullet = True
         spacing = paragraph.line_spacing if isinstance(paragraph.line_spacing, float) else 1.0
-        rows.append((text.replace('\v', '\n'), points, colour, bold, align, bullet, spacing))
+        rows.append((text.replace('\v', '\n'), points * scale, colour, bold, align, bullet and bool(text.strip()), spacing))
     return rows
 
 
@@ -681,6 +708,11 @@ def _shape(painter, shape, outer):
         x, y, w, h = _emu(shape.left), _emu(shape.top), _emu(shape.width), _emu(shape.height)
     except (AttributeError, TypeError, ValueError):
         return
+    if xfrm is None and element.tag != qn('p:grpSp'):
+        found = decktheme.place(shape)                      # a placeholder stands where its layout or master puts it
+        if found is None:
+            return
+        x, y, w, h = found
     turn = _emu(xfrm.get('rot')) / 60000 if xfrm is not None else 0.0
     flip_h, flip_v = (xfrm is not None and xfrm.get('flipH') in {'1', 'true'}), (xfrm is not None and xfrm.get('flipV') in {'1', 'true'})
     if element.tag == qn('p:grpSp'):
@@ -705,6 +737,12 @@ def _shape(painter, shape, outer):
             _chart(painter, shape, frame, w, h)
         return
     if element.tag == qn('p:pic'):
+        try:
+            blob = shape.image.blob
+        except Exception:                                  # a picture that is linked, not held, or of a kind the library does not know
+            blob = None
+        if painter.picture(blob, (frame.point(0, 0), frame.point(w, 0), frame.point(0, h)), turn % 360):
+            return
         parts = frame.parts([([(0, 0), (w, 0), (w, h), (0, h)], True)])
         painter.fill(parts, {'color': 'D1D5DB', 'alpha': 1.0})
         painter.stroke(parts + frame.parts([([(0, 0), (w, h)], False), ([(w, 0), (0, h)], False)]),
@@ -739,9 +777,11 @@ def _shape(painter, shape, outer):
 def _words(painter, shape, frame, w, h, name, turn, is_shape, fill):
     from pptx.oxml.ns import qn
     from .drawing import PRESETS
-    body = shape._element.find(qn('p:txBody'))
-    properties = body.find(qn('a:bodyPr')) if body is not None else None
-    get = properties.get if properties is not None else (lambda key, default=None: default)
+    styles, bodies = decktheme.text_chain(shape, _deck.get())
+
+    def get(key, default=None):                             # the nearest of the shape, its layout and its master that says it
+        return next((body.get(key) for body in bodies if body.get(key) is not None), default)
+
     insets = [_emu(get(key), default) for key, default in (('lIns', 91440), ('tIns', 45720), ('rIns', 91440), ('bIns', 45720))]
     share = next(((sw, sh) for _, sw, sh, prst in PRESETS.values() if prst == name), (1, 1))
     bw, bh = w * share[0], h * share[1]
@@ -754,7 +794,17 @@ def _words(painter, shape, frame, w, h, name, turn, is_shape, fill):
         is_title = shape.is_placeholder and 'TITLE' in str(shape.placeholder_format.type)
     except (AttributeError, ValueError):
         is_title = False
-    rows = _paragraphs(shape.text_frame, 32 if is_title else 18, colour)
+    style = shape._element.find(qn('p:style'))
+    if style is not None:
+        # A shape with a style of its own takes its text colour from that, not from the deck's default text.
+        said = _colour(style.find(qn('a:fontRef')))
+        colour = said[0] if said else colour
+        styles = [item for item in styles[:1]]
+    scale = 1.0
+    fitted = bodies[0].find(qn('a:normAutofit')) if bodies else None
+    if fitted is not None and fitted.get('fontScale'):
+        scale = min(1.0, max(.25, _emu(fitted.get('fontScale'), 100000) / 100000))     # the file says how far its text was shrunk to fit
+    rows = _paragraphs(shape.text_frame, 32 if is_title else 18, colour, styles=styles, scale=scale)
     # The frame's corner and its size in pixels; a turned shape's text is drawn upright and turned with it.
     m = frame.m
     scale_x, scale_y = math.hypot(m[0], m[1]), math.hypot(m[2], m[3])
@@ -881,6 +931,43 @@ def count(presentation):
     return len(presentation.slides)
 
 
+def _backdrop(painter, slide):
+    """What lies behind a slide's own shapes: the background, then the shapes of its master and of its layout."""
+    from pptx.oxml.ns import qn
+    found, holder = decktheme.background(slide)
+    properties = found.find(qn('p:bgPr')) if found is not None else None
+    if properties is not None:
+        full = [([(0, 0), (painter.size[0], 0), (painter.size[0], painter.size[1]), (0, painter.size[1])], True)]
+        blip = properties.find(qn('a:blipFill'))
+        blip = blip.find(qn('a:blip')) if blip is not None else None
+        if blip is not None:
+            try:
+                blob = holder.part.related_part(blip.get(qn('r:embed'))).blob
+            except Exception:                              # the picture is not in the file
+                blob = None
+            painter.picture(blob, ((0, 0), (painter.size[0], 0), (0, painter.size[1])))
+        else:
+            fill = _fill(properties, False)
+            if fill and 'stops' in fill:
+                painter.fill(full, fill)
+    layout = getattr(slide, 'slide_layout', None)
+    master = getattr(layout, 'slide_master', None)
+    shown = lambda holder: holder is not None and holder._element.get('showMasterSp') not in {'0', 'false'}       # noqa: E731
+    base = (painter.k, 0, 0, painter.k, 0, 0)
+    behind = []
+    if layout is not None and shown(slide):
+        if master is not None and shown(layout):
+            behind.append(master)
+        behind.append(layout)
+    for holder in behind:
+        for shape in holder.shapes:
+            try:
+                if not shape.is_placeholder:               # a placeholder there only says where a slide's text would go
+                    _shape(painter, shape, base)
+            except (AttributeError, KeyError, IndexError, TypeError, ValueError, ZeroDivisionError, OverflowError):
+                painter.left_out += 1
+
+
 def render(presentation, number, *, grid=False):
     """Slide ``number`` (from 1) as a picture: {'png', 'width', 'height', 'slides', 'left_out'}."""
     total = len(presentation.slides)
@@ -888,21 +975,23 @@ def render(presentation, number, *, grid=False):
         raise ViewError(f'slide must be a number from 1 to {total} (the file has {total} slide(s))')
     slide = presentation.slides[number - 1]
     width, height = int(presentation.slide_width or 12192000), int(presentation.slide_height or 6858000)
-    background = 'FFFFFF'
+    scheme = decktheme.scheme_for(slide)
+    tokens = (_scheme.set(scheme), _deck.set(presentation), _number.set(number))
     try:
-        from pptx.oxml.ns import qn
-        holder = slide._element.cSld.find(qn('p:bg'))
-        found = _colour(holder.find(qn('p:bgPr')).find(qn('a:solidFill'))) if holder is not None and holder.find(qn('p:bgPr')) is not None else None
-        if found:
-            background = found[0]
-    except (AttributeError, ValueError):
-        pass
-    painter = Painter(width, height, background)
-    base = (painter.k, 0, 0, painter.k, 0, 0)
-    for shape in slide.shapes:
+        painter = Painter(width, height, decktheme.background_colour(slide, scheme))
         try:
-            _shape(painter, shape, base)
+            _backdrop(painter, slide)
         except (AttributeError, KeyError, IndexError, TypeError, ValueError, ZeroDivisionError, OverflowError):
-            painter.left_out += 1   # one shape that cannot be read does not cost the picture of the others
-    png, size = painter.finish(grid)
+            painter.left_out += 1
+        base = (painter.k, 0, 0, painter.k, 0, 0)
+        for shape in slide.shapes:
+            try:
+                _shape(painter, shape, base)
+            except (AttributeError, KeyError, IndexError, TypeError, ValueError, ZeroDivisionError, OverflowError):
+                painter.left_out += 1   # one shape that cannot be read does not cost the picture of the others
+        png, size = painter.finish(grid)
+    finally:
+        _scheme.reset(tokens[0])
+        _deck.reset(tokens[1])
+        _number.reset(tokens[2])
     return {'png': png, 'width': size[0], 'height': size[1], 'slides': total, 'left_out': painter.left_out}

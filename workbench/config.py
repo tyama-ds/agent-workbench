@@ -188,6 +188,13 @@ def validate_settings(raw, *, check_paths=True):
             if not path.is_absolute() or not valid:
                 raise ValueError(f'copilot_agent.{field}: 既存の bridge フォルダー（またはその中の start.bat）/ Python の絶対パスを指定してください')
             bridge[field] = str(path.absolute())
+    # A company template for slides (optional): one .pptx or .potx file whose design every deck is written in.
+    template = text(value['slides']['template'], 'slides.template', 4096)
+    if template:
+        path = Path(template)
+        if not path.is_absolute() or path.suffix.lower() not in {'.pptx', '.potx'} or not _path_kind(path, check_paths=check_paths):
+            raise ValueError('slides.template: 既存の .pptx または .potx ファイルの絶対パスを指定してください（マクロ付きの .potm / .pptm は使えません）')
+        value['slides']['template'] = str(path.absolute())
     for name, roots in value['paths'].items():
         if not isinstance(roots, list) or len(roots) > 32:
             raise ValueError(f'{name}: フォルダーを32個以内で指定してください')
@@ -355,6 +362,7 @@ def missing_settings_paths(value):
     """Return field-only warnings for an already structurally validated config."""
     paths = [(f'paths.{name}[{index}]', root)
              for name, roots in value['paths'].items() for index, root in enumerate(roots)]
+    paths.append(('slides.template', value['slides']['template']))
     for section, fields in {'python': ('executable',),
                             'selenium': ('browser_executable', 'driver_executable'),
                             'copilot_agent': ('python_executable', 'bridge_directory')}.items():

@@ -28,7 +28,7 @@ MAX_STORED = 3_000_000        # characters of descriptions a file keeps; above t
 MAX_SLIDES = 150
 _PRINTED = {'off': ('x', 'y'), 'ext': ('cx', 'cy'), 'chOff': ('x', 'y'), 'chExt': ('cx', 'cy'), 'xfrm': ('rot', 'flipH', 'flipV'),
             'srgbClr': ('val',), 'alpha': ('val',), 'prstGeom': ('prst',), 'pt': ('x', 'y'), 'ln': ('w',), 'rPr': ('sz',)}
-_DESIGN_KEYS = ('theme', 'colors', 'fonts', 'aspect')
+_DESIGN_KEYS = ('theme', 'colors', 'fonts', 'aspect', 'template')
 FORMS = ('{slide, replace: {a slide as in pptx_write}}, {slide, set: {title, body, ...}} (the fields to change), '
          '{slide, delete: true}, {slide, move_before: n}, {insert_before: n, slides: [...]}, '
          '{slide, shape: "id", set: {x, y, w, h, text, fill, ...}}, {slide, shape: "id", delete: true}, '
@@ -113,7 +113,9 @@ def after_build(presentation, args, sources):
     for raw, made in sources:
         if len(made) == 1:     # a list that went on over several slides is not one slide's description
             records[made[0].slide_id] = {'spec': raw, 'print': fingerprint(made[0])}
-    remember(presentation, {key: copy.deepcopy(args[key]) for key in _DESIGN_KEYS if key in args}, records)
+    # Of a template only the fact is kept: its masters and layouts are in the file, and where it came from is nobody's business.
+    design = {'template': True} if args.get('template') else {key: copy.deepcopy(args[key]) for key in _DESIGN_KEYS if key in args}
+    remember(presentation, design, records)
 
 
 def held(presentation, memory=None):
@@ -238,6 +240,7 @@ class _Changes:
     def drop(self, slide):
         entry = self.entry(slide)
         self.held.pop(entry.id, None)
+        slides.forget_slide(self.presentation, entry)
         self.presentation.part.drop_rel(entry.rId)
         entry.getparent().remove(entry)
         # The library names a new slide's part by the number of slides; with one taken out, that name may be in use.
@@ -358,10 +361,11 @@ def _shape_directly(changes, index, ident, operation):
     if 'rotation' in values:
         shape.rotation = drawing._number(values['rotation'], f'{where} rotation', -360, 360) % 360
     palette = None
-    design = changes.memory['design']
-    if design is not None:
-        colors = slides.design(design)['colors']
+    try:
+        colors = changes.builder().colors                # the deck's own: its theme's, or those of its template
         palette = {key: colors[key] for key in drawing.THEME_KEYS}
+    except slides.SlideError:
+        pass                                             # a file whose design cannot be read takes plain colours only
     for key in ('fill', 'line'):
         if key in values:
             found = drawing.color(values[key], f'{where} {key}', palette) if isinstance(values[key], str) else False

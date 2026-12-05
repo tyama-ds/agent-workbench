@@ -1167,7 +1167,9 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
 
     def _slides_policy(self, run):
         """How to build a deck, once slides are part of the work and files can be written."""
-        return slide_design.SLIDES_POLICY if run['_config']['paths']['write_roots'] and self._slides_relevant(run) else ''
+        if not (run['_config']['paths']['write_roots'] and self._slides_relevant(run)):
+            return ''
+        return slide_design.SLIDES_POLICY + (slide_design.TEMPLATE_POLICY if run['_config'].get('slides', {}).get('template') else '')
 
     @staticmethod
     def _slides_relevant(run):
@@ -1350,7 +1352,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                'max_auto_collaborations': config['limits']['max_auto_collaborations'],
                'collaboration_limit_reached': False, '_collaboration_blocked': False,
                'agent_ids': [], '_config': config, '_configured_profiles': configured_profiles, '_harness': harness,
-               '_executor': ToolExecutor(harness), '_web': web_tools,
+               '_executor': ToolExecutor(harness, config.get('slides', {}).get('template', '')), '_web': web_tools,
                '_skill_catalog': skill_catalog, 'skills': self._redact_tree(skill_catalog.public()),
                # The skills the request names ("$name"): every agent of this work has their text from the start.
                '_named_skills': skill_catalog.named(task),

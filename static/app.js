@@ -79,6 +79,7 @@ const FIELD_GROUPS = {
   ],
   memo: [['proposals_enabled','PM がメモへの追加を提案できる','checkbox']],
   history_search: [['pm_enabled','PM が過去の作業を検索できる','checkbox']],
+  slides: [['template','会社テンプレートの場所（任意。.pptx / .potx の絶対パス）','text','例：C:\\Templates\\company.potx']],
   limits: [
     ['max_workers','作業者数の最大値','number',0],
     ['max_auto_collaborations','自動連携回数の上限','number',0,'1','初期値24回。委任・メール・完了通知の合計。0 は自動連携なし。',1000],
@@ -141,9 +142,9 @@ Object.assign(ui,{effectiveProviders:null,copilotAgentStatus:null,copilotDefault
 const COPILOT_AGENT_DEFAULTS={enabled:false,bridge_directory:'',python_executable:'',base_url:'http://127.0.0.1:8800/v1',model:'copilot',startup_timeout_seconds:600,max_concurrent_requests:1};
 const ORCHESTRATION_DEFAULTS={delegation_level:1,workers_per_pm:2,max_delegation_depth:3};
 const DELEGATION_LABELS=['PM中心','委任優先','委任必須'];
-const APPROVAL_DEFAULTS={mode:'ask',python:true,selenium:true,overwrite:true},MEMO_DEFAULTS={proposals_enabled:true},HISTORY_SEARCH_DEFAULTS={pm_enabled:false};
-const GROUP_DEFAULTS={copilot_agent:COPILOT_AGENT_DEFAULTS,orchestration:ORCHESTRATION_DEFAULTS,work_board:WORK_BOARD_DEFAULTS,approvals:APPROVAL_DEFAULTS,memo:MEMO_DEFAULTS,history_search:HISTORY_SEARCH_DEFAULTS};
-const SETTINGS_CONTAINERS={work_board:'workBoardFields',copilot_agent:'copilotAgentFields',orchestration:'orchestrationFields',approvals:'approvalFields',memo:'memoFields',history_search:'historySearchFields',paths:'pathFields',python:'pythonFields',selenium:'seleniumFields',search:'searchFields',local:'localFields',limits:'budgetFields'};
+const APPROVAL_DEFAULTS={mode:'ask',python:true,selenium:true,overwrite:true},MEMO_DEFAULTS={proposals_enabled:true},HISTORY_SEARCH_DEFAULTS={pm_enabled:false},SLIDES_DEFAULTS={template:''};
+const GROUP_DEFAULTS={copilot_agent:COPILOT_AGENT_DEFAULTS,orchestration:ORCHESTRATION_DEFAULTS,work_board:WORK_BOARD_DEFAULTS,approvals:APPROVAL_DEFAULTS,memo:MEMO_DEFAULTS,history_search:HISTORY_SEARCH_DEFAULTS,slides:SLIDES_DEFAULTS};
+const SETTINGS_CONTAINERS={work_board:'workBoardFields',copilot_agent:'copilotAgentFields',orchestration:'orchestrationFields',approvals:'approvalFields',memo:'memoFields',history_search:'historySearchFields',slides:'slideFields',paths:'pathFields',python:'pythonFields',selenium:'seleniumFields',search:'searchFields',local:'localFields',limits:'budgetFields'};
 Object.assign(ui,{approvalOperation:null,approvalContext:'',approvalChoiceTouched:false,browserFetchTouched:false,pythonTouched:false,browserOperationTouched:false,memoOperation:null,memoLoaded:false,memoBaseline:'',memoProposalOperation:null,memoProposalSignature:'',historySearchOperation:null});
 NUMBER_BOUNDS.copilot_agent={startup_timeout_seconds:[5,1200],max_concurrent_requests:[1,16]};
 NUMBER_BOUNDS.orchestration={delegation_level:[0,2],workers_per_pm:[1,16],max_delegation_depth:[1,3]};
@@ -502,7 +503,7 @@ function validSavedSettings(response,revision) {
   if(!Array.isArray(config.providers)||!config.providers.length||new Set(config.providers.map(p=>p?.id)).size!==config.providers.length)return false;
   if(!config.providers.every(p=>record(p)&&PROFILE_FIELDS.every(([key,,type])=>type==='number'?Number.isFinite(p[key]):typeof p[key]==='string'||key==='fallback_profile_id'&&p[key]===undefined)&&
     p.id&&Object.hasOwn(PROFILE_KINDS,p.kind)&&typeof p.enabled==='boolean'&&typeof status[p.id]==='boolean'))return false;
-  return Object.entries(FIELD_GROUPS).every(([group,specs])=>['copilot_agent','orchestration','approvals','memo','history_search'].includes(group)&&config[group]===undefined||record(config[group])&&specs.every(([key,,type])=>{
+  return Object.entries(FIELD_GROUPS).every(([group,specs])=>['copilot_agent','orchestration','approvals','memo','history_search','slides'].includes(group)&&config[group]===undefined||record(config[group])&&specs.every(([key,,type])=>{
     const value=config[group][key];
     if(group==='orchestration'&&key==='max_delegation_depth')return !Object.hasOwn(config[group],key)||(Number.isInteger(value)&&value>=1&&value<=3);
     if(type==='paths')return Array.isArray(value)&&value.every(path=>typeof path==='string');
@@ -752,7 +753,7 @@ function collectConfig() {
   if(new Set(ids).size!==ids.length)throw new Error('プロファイル ID が重複しています。別の ID を指定してください。');
   if(!config.providers.length)throw new Error('プロファイルを1つ以上追加してください。');
   for(const [group,id] of Object.entries(SETTINGS_CONTAINERS)){config[group]={...config[group]};$(id).querySelectorAll('[data-key]').forEach(input=>{if(input.type!=='radio'||input.checked)config[group][input.dataset.key]=inputValue(input);});}
-  for(const group of ['approvals','memo','history_search'])if(ui.config[group]===undefined&&JSON.stringify(config[group])===JSON.stringify(GROUP_DEFAULTS[group]))delete config[group];
+  for(const group of ['approvals','memo','history_search','slides'])if(ui.config[group]===undefined&&JSON.stringify(config[group])===JSON.stringify(GROUP_DEFAULTS[group]))delete config[group];
   config.search.api_key_env='';
   if(config.search.provider==='duckduckgo')config.search.endpoint=DUCKDUCKGO_SEARCH_ENDPOINT;
   if(config.search.provider==='brave')config.search.endpoint=BRAVE_SEARCH_ENDPOINT;

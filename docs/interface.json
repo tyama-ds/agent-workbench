@@ -150,6 +150,9 @@
     },
     "history_search": {
       "pm_enabled": false
+    },
+    "slides": {
+      "template": ""
     }
   },
   "state": {

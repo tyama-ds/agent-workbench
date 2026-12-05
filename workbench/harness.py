@@ -942,9 +942,11 @@ def _group_words(group, depth=0):
 
 
 class ToolExecutor:
-    def __init__(self, harness: PathHarness):
+    def __init__(self, harness: PathHarness, slide_template: str = ""):
         self.harness = harness
         self.pictures = {}   # pictures of slides that a result refers to, until the caller takes them
+        # The company template the human set in the settings (one file, or ""): decks are written in its design.
+        self.slide_template = slide_template
 
     def schemas(self) -> list[dict]:
         path, text, integer = {"type": "string"}, {"type": "string"}, {"type": "integer"}
@@ -1381,13 +1383,52 @@ class ToolExecutor:
             result["shapes_not_drawn"] = shot["left_out"]
         return result
 
+    def _template(self, path, chosen_by_human=False):
+        """A company template (.pptx or .potx) as the presentation a deck is written into: its masters, layouts and
+        theme, without the slides it came with. A template a model names is read like any other file here: from the
+        allowed folders. The one the human set in the settings is that one file, wherever it lies. Either way the
+        same checks apply (no macros, no embedded objects, nothing fetched from outside)."""
+        from pptx import Presentation
+        path = _string(path, "template", 4096)
+        suffix = Path(path).suffix.lower()
+        if suffix in _DENIED_SUFFIXES or suffix not in slide_design.TEMPLATE_SUFFIXES:
+            raise HarnessError("template must be a .pptx or .potx file; macro-enabled templates (.potm, .pptm) are disabled")
+        if chosen_by_human:
+            with open(path, "rb") as handle:
+                data = handle.read(self.harness.max_file_bytes + 1)
+            if len(data) > self.harness.max_file_bytes:
+                raise HarnessError("the template is larger than the file size limit")
+        else:
+            data = self.harness.read_bytes(path)
+        _check_package(data, self.harness.max_file_bytes)
+        try:
+            presentation = Presentation(io.BytesIO(slide_design.template_package(data)))
+            slide_design.empty_template(presentation)
+        except slide_design.SlideError as exc:
+            raise HarnessError(str(exc)) from None
+        except (KeyError, ValueError, AttributeError, zipfile.BadZipFile) as exc:
+            raise HarnessError(f"The template could not be read as a PowerPoint file ({type(exc).__name__})") from None
+        return presentation
+
     def _pptx(self, name: str, args: dict) -> dict:
         from pptx import Presentation
         from pptx.enum.shapes import MSO_SHAPE_TYPE
         path = args["path"]
         _office_kind(path, ".pptx")
         source = None if name == "pptx_write" else (self._load_for_edit(args, ".pptx") if name == "pptx_edit" else self._load(path, ".pptx"))
-        presentation = Presentation() if source is None else Presentation(io.BytesIO(source))
+        template_note = None
+        if name == "pptx_write" and args.get("template") is not None:
+            presentation = self._template(args["template"])
+        elif name == "pptx_write" and self.slide_template:
+            # The template of the settings. When it cannot be used the deck is still written, in a theme, and the result says so.
+            try:
+                presentation = self._template(self.slide_template, chosen_by_human=True)
+                args = {**args, "template": self.slide_template}
+            except (HarnessError, OSError) as exc:
+                presentation = Presentation()
+                template_note = f"The company template of the settings could not be used ({str(exc)[:200]}); the deck was written in a theme instead."
+        else:
+            presentation = Presentation() if source is None else Presentation(io.BytesIO(source))
         if name == "pptx_view":
             return self.slide_picture(presentation, args, source)
         from . import deckedit
@@ -1443,4 +1484,6 @@ class ToolExecutor:
                 raise HarnessError(str(exc)) from None
         result = self._save(presentation, args, ".pptx")
         result.update(extra)
+        if template_note:
+            result["template_note"] = template_note
         return result

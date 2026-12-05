@@ -69,7 +69,8 @@ DESIGN_PROPERTIES = {
     'colors': {'type': 'object', 'properties': {key: TEXT for key in ('background', 'text', 'accent', 'accent2')},
                'additionalProperties': False},
     'fonts': {'type': 'object', 'properties': {'heading': TEXT, 'body': TEXT}, 'additionalProperties': False},
-    'aspect': {'type': 'string', 'enum': ['16:9', '4:3']}}
+    'aspect': {'type': 'string', 'enum': ['16:9', '4:3']},
+    'template': TEXT}
 PPTX_WRITE_DESCRIPTION = (
     'Create or explicitly replace a PPTX (16:9). theme: midnight (dark, one bright accent), paper (white, bold headings) '
     'or sand (warm, red accent); colors and fonts may override it. Each slide has a title and a layout: bullets (body), '
@@ -77,6 +78,8 @@ PPTX_WRITE_DESCRIPTION = (
     'titles), table (rows of cells, first row the header), chart (type bar|column|line|pie, categories, series of '
     'numbers, unit), canvas (shapes placed freely: diagrams, flows, drawings). Text is fitted to its box; a list that is '
     'too long continues on the next slide. The result says what was adjusted. '
+    'template: the path of a .pptx or .potx (a company template) whose slide masters, logo, colours and fonts the deck '
+    'takes in place of a theme; give it when the user names one, and leave theme, colors, fonts and aspect out then. '
     'Canvas: the slide is 1600 x 900 units (4:3: 1200 x 900), x to the right, y downward; with the title shown keep '
     'shapes below y=210 ("title_shown": false gives the whole slide). shapes is a list drawn in order, later ones on top; '
     'each is {type, x, y, w, h, text, ...}. Types: ' + ', '.join(drawing.PRESETS) + ', text; '
@@ -114,7 +117,8 @@ PPTX_EDIT_DESCRIPTION = (
     'to a canvas slide; {slide, shape, paragraph, text} replaces the text of one paragraph. A slide that was not written by '
     'pptx_write here, or was changed since (pptx_read lists the others under spec_slides), has no description to draw '
     'from: its shapes are then changed as they stand (shape by number or name; x, y, w, h in canvas units, rotation, text, '
-    'fill, line, line_width), and {slide, set} is refused. pptx_read {path, spec: n} returns the description of slide n to '
+    'fill, line, line_width), and {slide, set} is refused; replace and insert_before work there too, and draw the new slides '
+    'on the file\'s own layouts and in its own colours. pptx_read {path, spec: n} returns the description of slide n to '
     'change and hand back with replace. The result lists adjusted and to_fix as pptx_write does.')
 # What pptx_edit looks like while slides are not part of the work: the short form it always had.
 PLAIN_EDIT_TOOL = {'description': 'Replace exact paragraph text using operations [{slide,shape,paragraph,text}] with zero-based '
@@ -146,6 +150,9 @@ SLIDES_POLICY = (
     'funnel, gantt or steps diagram is drawn from its content alone, connectors join shapes by their ids, '
     'and an svg draws freely. When the result has to_fix, correct what it names. To change a deck that is written, use '
     'pptx_edit (replace one slide, set one shape) instead of writing the whole file again.')
+# Added when the human has set a company template in the settings.
+TEMPLATE_POLICY = (' A company template is set for this application: pptx_write draws every deck in its design (its slide '
+                   'masters, logo, colours and fonts), so leave theme, colors, fonts and aspect out.')
 _SLIDE_WORD = re.compile(r'pptx|powerpoint|slide|deck|presentation|スライド|プレゼン|パワーポイント|パワポ', re.I)
 
 
@@ -366,14 +373,32 @@ class Deck:
         from pptx.util import Inches
         self.presentation, self.look, self.colors, self.fonts = presentation, look, look['colors'], look['fonts']
         self.width, self.height = look['size']
-        presentation.slide_width, presentation.slide_height = Inches(self.width), Inches(self.height)
+        # A template: the slides keep its size, layouts, fonts and colours; only what a slide says is added.
+        self.template = look.get('template')
+        if self.template is None:
+            presentation.slide_width, presentation.slide_height = Inches(self.width), Inches(self.height)
         self.adjusted, self.to_fix, self.count, self.shapes = [], [], 0, 0
         self.margin = .7 if self.width > 11 else .55
         self.inner = self.width - 2 * self.margin
+        if self.template is not None:
+            self.margin, self.inner = self.template.area[0], self.template.area[2]
+
+    def _content(self, top, foot):
+        """Where a slide's content goes under its title: (top, height, the y the room below it is counted from)."""
+        if self.template is not None:
+            left, area_top, width, height = self.template.area
+            return area_top, height, area_top + height + foot
+        return top, self.height - top - foot, self.height
 
     # -- small helpers
-    def _new(self, background=None, *, with_body=False, blank=False):
+    def _new(self, background=None, *, with_body=False, blank=False, role=None):
         from pptx.dml.color import RGBColor
+        if self.template is not None:
+            layout = self.template.layouts[role or ('blank' if blank else 'body' if with_body else 'title')]
+            slide_ = self.presentation.slides.add_slide(layout)
+            self.template.furnish(slide_, layout)
+            self.count += 1
+            return slide_
         # "Title Only", or "Title and Content" for a list: the title stays a title and the list stays the
         # slide's body, which is what an outline view and a screen reader go by. A canvas without a title is blank.
         slide_ = self.presentation.slides.add_slide(self.presentation.slide_layouts[6 if blank else 1 if with_body else 5])
@@ -389,6 +414,15 @@ class Deck:
         from pptx.util import Pt
         run = paragraph.add_run()
         run.text = text
+        if self.fonts is None:
+            # In a template the fonts are its own; a size, a weight or a colour is said only where one was chosen here.
+            if points is not None:
+                run.font.size = Pt(points)
+            if bold is not None:
+                run.font.bold = bold
+            if color is not None:
+                run.font.color.rgb = RGBColor.from_string(color)
+            return run
         run.font.size, run.font.bold, run.font.name = Pt(points), bold, self.fonts[font]
         run.font.color.rgb = RGBColor.from_string(color)
         properties = run._r.get_or_add_rPr()
@@ -425,11 +459,15 @@ class Deck:
         shape.line.fill.background()
         return shape
 
-    def _paragraphs(self, frame, texts, points, color, *, bullet=False, bold=False, font='body', align=None, spacing=1.15):
+    def _paragraphs(self, frame, texts, points, color, *, bullet=False, bold=False, font='body', align=None, spacing=1.15, inherit=False):
         from pptx.oxml.ns import qn
         from pptx.util import Pt
         for index, text in enumerate(texts or ['']):
             paragraph = frame.paragraphs[0] if index == 0 else frame.add_paragraph()
+            if inherit:
+                # A placeholder of a template: its bullets, spacing, weight and colour are the template's.
+                self._run(paragraph, text, points, None, bold=None)
+                continue
             paragraph.line_spacing = spacing
             if align is not None:
                 paragraph.alignment = align
@@ -447,6 +485,8 @@ class Deck:
 
     def _title(self, slide_, text, *, top=.5, height=1.0, sizes=(30, 26, 22), color=None, left=None, width=None, anchor='bottom', where=''):
         from pptx.util import Inches
+        if self.template is not None:
+            return self._template_title(slide_, text, sizes, where)
         left, width = self.margin if left is None else left, self.inner if width is None else width
         points, fits = fit([text], width, height, sizes, spacing=1.15)
         if points != sizes[0] or not fits:
@@ -463,19 +503,73 @@ class Deck:
         if text.strip():
             slide_.notes_slide.notes_text_frame.text = text
 
+    def _mark(self, slide_):
+        """The short bar over a title. A template has its own decoration, so nothing is added to it."""
+        if self.template is None:
+            self._bar(slide_, self.margin, .45, .9, .08, self.colors['accent'])
+
+    # -- in a template
+    def _template_title(self, slide_, text, sizes, where):
+        shape = slide_.shapes.title
+        if shape is None:
+            # A layout without a title: the title stands as a text over the content.
+            top = max(.25, self.template.area[1] - 1.15)
+            points, fits = fit([text], self.inner, 1.0, sizes, spacing=1.15)
+            self._paragraphs(self._box(slide_, self.margin, top, self.inner, 1.0, anchor='bottom'), [text], points, self.colors['text'], bold=True)
+            if not fits:
+                self.adjusted.append(f'{where}: the title is too long for its place; shorten it')
+            return points
+        box, own = self.template.box(shape), self.template.size_of(shape)
+        width, height = (box[2] - .2, box[3] - .1) if box else (self.inner, 1.0)
+        first = own or sizes[0]
+        steps = (first, *[size for size in (40, 36, 32, 28, 26, 24, 22, 20, 18) if size < first])
+        points, fits = fit([text], max(1.0, width), max(.3, height), steps, spacing=1.05)
+        if not fits:
+            self.adjusted.append(f'{where}: the title is too long for the template\'s title box even at {points:g} pt; shorten it')
+        elif points != first:
+            self.adjusted.append(f'{where}: the title was set at {points:g} pt to fit the template\'s title box')
+        self._run(shape.text_frame.paragraphs[0], text, None if points == own else points, None, bold=None)
+        return points
+
+    def _opening(self, item, where, role, sizes):
+        """A cover or a section slide on the template's own layout for it."""
+        slide_ = self._new(role=role)
+        self._title(slide_, item['title'], sizes=sizes, where=where)
+        lines = [line for line in (item['subtitle'], *item['body']) if line.strip()]
+        if lines:
+            holder = self.template.body_of(slide_)
+            if holder is not None:
+                box = self.template.box(holder) or (0, 0, self.inner, 1.4)
+                points, fits = fit(lines, max(1.0, box[2] - .2), max(.3, box[3] - .1), (24, 20, 18, 16, 14))
+                if not fits:
+                    self.adjusted.append(f'{where}: there is more text under the title than the template has room for; shorten it')
+                self._paragraphs(holder.text_frame, lines, points, None, inherit=True)
+            else:
+                title = slide_.shapes.title
+                box = self.template.box(title) if title is not None else None
+                left, top, width = (box[0], box[1] + box[3] + .2, box[2]) if box else (self.margin, 4.8, self.inner)
+                points, _ = fit(lines, width, 1.4, (20, 18, 16, 14))
+                self._paragraphs(self._box(slide_, left, min(top, self.height - 1.6), width, 1.4), lines, points, self.colors['muted'])
+        self._notes(slide_, item['notes'])
+
     # -- layouts
     def add(self, item, where=None):
         """Draw one validated slide at the end of the deck. Returns the slides it gave (a long list gives several)."""
         before = len(self.presentation.slides._sldIdLst)
         getattr(self, '_' + item['layout'])(item, where or f'slide {self.count + 1}')
-        return list(self.presentation.slides)[before:]
+        made = list(self.presentation.slides)[before:]
+        if self.template is not None:
+            for slide_ in made:
+                self.template.finish(slide_)
+        return made
 
     def _bullets(self, item, where, *, continued=0):
-        top, height = 1.85, self.height - 1.85 - .6
-        points, fits = fit(item['body'], self.inner, height, (22, 20, 18, 16, 14), bullet=True)
+        top, height, _ = self._content(1.85, .6)
+        inner = self.inner - (.2 if self.template is not None else 0)   # a template's box keeps its own inner margin
+        points, fits = fit(item['body'], inner, height, (22, 20, 18, 16, 14), bullet=True)
         parts = [item['body']]
         if not fits:
-            parts = split(item['body'], self.inner, height, points)
+            parts = split(item['body'], inner, height, points)
         if points != 22 and item['body']:
             self.adjusted.append(f'{where}: the list was set at {points} pt to fit'
                                  + (f' and continues on {len(parts) - 1} more slide(s)' if len(parts) > 1 else ''))
@@ -484,6 +578,15 @@ class Deck:
             slide_ = self._new(with_body=True)
             title = item['title'] + (f' ({number + 1}/{len(parts)})' if len(parts) > 1 else '')
             self._title(slide_, title, top=.6, height=1.05, where=where)
+            if self.template is not None:
+                # The list goes into the template's own body box, with the template's bullets.
+                body = self.template.body_of(slide_)
+                if body is not None:
+                    self._paragraphs(body.text_frame, part, points, None, inherit=True)
+                else:
+                    self._paragraphs(self._box(slide_, self.margin, top, self.inner, height), part, points, self.colors['text'], bullet=True)
+                self._notes(slide_, item['notes'])
+                continue
             # The list is the slide's body and its second shape, as it always was (pptx_edit addresses shapes by number).
             body = slide_.placeholders[1]
             body.left, body.top, body.width, body.height = Inches(self.margin), Inches(top), Inches(self.inner), Inches(height)
@@ -492,6 +595,8 @@ class Deck:
             self._notes(slide_, item['notes'])
 
     def _cover(self, item, where):
+        if self.template is not None:
+            return self._opening(item, where, 'cover', (44, 38, 32, 28))
         slide_ = self._new()
         self._bar(slide_, 0, 0, .28, self.height, self.colors['accent'])
         self._bar(slide_, self.margin + .3, 2.15, 1.6, .12, self.colors['accent'])
@@ -507,6 +612,8 @@ class Deck:
         self._notes(slide_, item['notes'])
 
     def _section(self, item, where):
+        if self.template is not None:
+            return self._opening(item, where, 'section', (40, 34, 28))
         accent = self.colors['accent']
         slide_ = self._new(background=accent)
         on = _on(accent)
@@ -520,20 +627,23 @@ class Deck:
 
     def _kpi(self, item, where):
         slide_ = self._new()
-        self._bar(slide_, self.margin, .45, .9, .08, self.colors['accent'])
+        self._mark(slide_)
         self._title(slide_, item['title'], top=.6, height=.9, sizes=(26, 22, 20), where=where)
-        value_points, fits = fit([item['value']], self.inner, 2.3, (110, 96, 80, 66, 54), spacing=1.0)
+        top, room, end = self._content(1.75, .5)
+        k = min(1.0, room / 5.25)                           # a template may leave less room than a slide of our own
+        label_top, body_top = (4.2, 5.1) if self.template is None else (top + 2.4 * k + .05, top + 2.4 * k + .95)
+        value_points, fits = fit([item['value']], self.inner, 2.3 * k, (110, 96, 80, 66, 54), spacing=1.0)
         if not fits:
             self.adjusted.append(f'{where}: the figure is too long for a kpi slide; give value as a short figure such as "3.1%"')
-        frame = self._box(slide_, self.margin, 1.75, self.inner, 2.4, anchor='middle')
+        frame = self._box(slide_, self.margin, top, self.inner, 2.4 * k, anchor='middle')
         self._paragraphs(frame, [item['value']], value_points, self.colors['accent'], bold=True, font='heading', spacing=1.0)
         if item['label'].strip():
-            frame = self._box(slide_, self.margin, 4.2, self.inner, .8)
+            frame = self._box(slide_, self.margin, label_top, self.inner, .8)
             points, _ = fit([item['label']], self.inner, .8, (26, 22, 18))
             self._paragraphs(frame, [item['label']], points, self.colors['text'], bold=True)
         if item['body']:
-            frame = self._box(slide_, self.margin, 5.1, self.inner, self.height - 5.1 - .5)
-            points, fits = fit(item['body'], self.inner, self.height - 5.1 - .5, (18, 16, 14, 12))
+            frame = self._box(slide_, self.margin, body_top, self.inner, max(.3, end - body_top - .5))
+            points, fits = fit(item['body'], self.inner, max(.3, end - body_top - .5), (18, 16, 14, 12))
             if not fits:
                 self.adjusted.append(f'{where}: the caption under the figure is too long; keep it to two or three lines')
             self._paragraphs(frame, item['body'], points, self.colors['muted'])
@@ -541,10 +651,11 @@ class Deck:
 
     def _two_column(self, item, where):
         slide_ = self._new()
-        self._bar(slide_, self.margin, .45, .9, .08, self.colors['accent'])
+        self._mark(slide_)
         self._title(slide_, item['title'], top=.6, height=1.05, where=where)
-        gap, top = .5, 1.9
-        width, height = (self.inner - gap) / 2, self.height - top - .6
+        gap = .5
+        top, height, _ = self._content(1.9, .6)
+        width = (self.inner - gap) / 2
         sizes = (20, 18, 16, 14, 12)
         points = min(fit(item[side], width - .5, height - (.75 if item[side + '_title'].strip() else .2), sizes, bullet=True)[0]
                      for side in ('left', 'right'))
@@ -570,12 +681,12 @@ class Deck:
         from pptx.dml.color import RGBColor
         from pptx.util import Inches
         slide_ = self._new()
-        self._bar(slide_, self.margin, .45, .9, .08, self.colors['accent'])
+        self._mark(slide_)
         self._title(slide_, item['title'], top=.6, height=1.05, where=where)
         rows = item['table']
         caption = [line for line in item['body'] if line.strip()][:2]
-        top = 1.9
-        height = self.height - top - (.5 + .35 * len(caption))
+        top, room, end = self._content(1.9, .5)
+        height = self.height - top - (.5 + .35 * len(caption)) if self.template is None else room - .35 * len(caption)
         columns, width = len(rows[0]), self.inner
         cell_width = width / columns - .2
 
@@ -607,7 +718,7 @@ class Deck:
                 frame.word_wrap = True
                 self._paragraphs(frame, [text], points, on if r == 0 else self.colors['text'], bold=r == 0, font='heading' if r == 0 else 'body')
         if caption:
-            frame = self._box(slide_, self.margin, self.height - .45 - .35 * len(caption), self.inner, .35 * len(caption) + .1)
+            frame = self._box(slide_, self.margin, end - .45 - .35 * len(caption), self.inner, .35 * len(caption) + .1)
             self._paragraphs(frame, caption, 12, self.colors['muted'])
         self._notes(slide_, item['notes'])
 
@@ -616,9 +727,9 @@ class Deck:
         slide_ = self._new(blank=not shown)
         top = 0.0
         if shown:
-            self._bar(slide_, self.margin, .45, .9, .08, self.colors['accent'])
+            self._mark(slide_)
             self._title(slide_, item['title'], top=.6, height=1.05, where=where)
-            top = 1.75
+            top = 1.75 if self.template is None else max(0.0, self.template.area[1] - .1)
         else:
             slide_._element.cSld.set('name', item['title'][:80])  # no title is shown; the slide keeps it as its name
         try:
@@ -637,7 +748,7 @@ class Deck:
         from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
         from pptx.util import Inches, Pt
         slide_ = self._new()
-        self._bar(slide_, self.margin, .45, .9, .08, self.colors['accent'])
+        self._mark(slide_)
         self._title(slide_, item['title'], top=.6, height=1.05, where=where)
         spec = item['chart']
         caption = [line for line in item['body'] if line.strip()][:2]
@@ -647,8 +758,8 @@ class Deck:
             data.add_series(series['name'], series['values'])
         kind = {'bar': XL_CHART_TYPE.BAR_CLUSTERED, 'column': XL_CHART_TYPE.COLUMN_CLUSTERED,
                 'line': XL_CHART_TYPE.LINE_MARKERS, 'pie': XL_CHART_TYPE.PIE}[spec['type']]
-        top = 1.85
-        height = self.height - top - (.45 + .35 * len(caption))
+        top, room, end = self._content(1.85, .45)
+        height = self.height - top - (.45 + .35 * len(caption)) if self.template is None else room - .35 * len(caption)
         frame = slide_.shapes.add_chart(kind, Inches(self.margin), Inches(top), Inches(self.inner), Inches(height), data)
         chart = frame.chart
         # The library keeps the numbers twice: in the chart itself and in an embedded workbook for "edit data".
@@ -661,7 +772,9 @@ class Deck:
             chart._chartSpace.remove(external)
             chart.part.drop_rel(relation)
         chart.has_title = False  # the slide's title says what the chart shows
-        chart.font.size, chart.font.name = Pt(13), self.fonts['body']
+        chart.font.size = Pt(13)
+        if self.fonts is not None:
+            chart.font.name = self.fonts['body']
         chart.font.color.rgb = RGBColor.from_string(self.colors['text'])
         palette = [self.colors['accent'], self.colors['accent2'], self.colors['muted'],
                    _mix(self.colors['accent'], self.colors['background'], .45), _mix(self.colors['accent2'], self.colors['background'], .45),
@@ -706,18 +819,256 @@ class Deck:
             if spec['type'] == 'pie':
                 plot.data_labels.show_percentage = False
         if caption:
-            box = self._box(slide_, self.margin, self.height - .45 - .35 * len(caption), self.inner, .35 * len(caption) + .1)
+            box = self._box(slide_, self.margin, end - .45 - .35 * len(caption), self.inner, .35 * len(caption) + .1)
             self._paragraphs(box, caption, 12, self.colors['muted'])
         self._notes(slide_, item['notes'])
 
 
+# --- a template -----------------------------------------------------------------------------------
+
+_DECK_TYPE = b'application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml'
+_TEMPLATE_TYPE = b'application/vnd.openxmlformats-officedocument.presentationml.template.main+xml'
+TEMPLATE_SUFFIXES = ('.pptx', '.potx')
+_FURNITURE = {'DATE', 'FOOTER', 'SLIDE_NUMBER', 'HEADER'}
+# What is measured in the slide's own units and so grows or shrinks with a slide of another height.
+_SCALED = {'a:off': ('x', 'y'), 'a:ext': ('cx', 'cy'), 'a:chOff': ('x', 'y'), 'a:chExt': ('cx', 'cy'), 'a:path': ('w', 'h'),
+           'a:pt': ('x', 'y'), 'a:ln': ('w',), 'a:rPr': ('sz',), 'a:defRPr': ('sz',), 'a:endParaRPr': ('sz',),
+           'a:pPr': ('marL', 'indent'), 'a:spcPts': ('val',), 'a:bodyPr': ('lIns', 'tIns', 'rIns', 'bIns'),
+           'a:gridCol': ('w',), 'a:tr': ('h',), 'a:tcPr': ('marL', 'marR', 'marT', 'marB')}
+
+
+def template_package(data):
+    """A template's bytes as a presentation the library opens. A .potx differs from a .pptx only in saying of
+    itself that it is a template; what is saved from it is an ordinary presentation."""
+    import io
+    import zipfile
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as source:
+            if _TEMPLATE_TYPE not in source.read('[Content_Types].xml'):
+                return data
+            output = io.BytesIO()
+            with zipfile.ZipFile(output, 'w', zipfile.ZIP_DEFLATED) as target:
+                for entry in source.infolist():
+                    payload = source.read(entry)
+                    target.writestr(entry.filename, payload.replace(_TEMPLATE_TYPE, _DECK_TYPE) if entry.filename == '[Content_Types].xml' else payload)
+            return output.getvalue()
+    except (KeyError, zipfile.BadZipFile, OSError):
+        raise SlideError('the template is not a PowerPoint file (.pptx or .potx) that can be read') from None
+
+
+def empty_template(presentation):
+    """Take the template's own slides out; its masters, layouts and theme stay."""
+    from pptx.oxml.ns import qn
+    root = presentation.part._element
+    # Lists that name those slides (custom shows, sections) would point at nothing; they go first, so that
+    # nothing but the list of slides itself still refers to a slide when it is taken out.
+    for shows in root.findall(qn('p:custShowLst')):
+        root.remove(shows)
+    extensions = root.find(qn('p:extLst'))
+    if extensions is not None:
+        for extension in list(extensions):
+            if any(isinstance(child.tag, str) and child.tag.endswith('}sectionLst') for child in extension):
+                extensions.remove(extension)
+        if not len(extensions):
+            root.remove(extensions)
+    entries = presentation.slides._sldIdLst
+    for entry in list(entries):
+        presentation.part.drop_rel(entry.rId)
+        entries.remove(entry)
+
+
+def forget_slide(presentation, entry):
+    """Before a slide is taken out of a deck: the custom shows and sections of the file no longer name it."""
+    from pptx.oxml.ns import qn
+    root = presentation.part._element
+    for node in list(root.iter()):
+        if node is entry or not isinstance(node.tag, str):
+            continue
+        local = node.tag.rsplit('}', 1)[-1]
+        if (local == 'sld' and node.get(qn('r:id')) == entry.rId) or (local == 'sldId' and node.get('id') == str(entry.id)):
+            node.getparent().remove(node)
+
+
+def _kind(placeholder):
+    try:
+        return placeholder.placeholder_format.type.name
+    except (AttributeError, ValueError, KeyError):
+        return 'OBJECT'
+
+
+class Template:
+    """What a presentation's own design gives the slides drawn into it: a layout for each kind of slide, the colours
+    of its theme for the shapes that are added, and the place its layouts keep for content."""
+
+    def __init__(self, presentation):
+        from . import decktheme
+        width, height = presentation.slide_width, presentation.slide_height
+        if not width or not height:
+            raise SlideError('the template does not say how large its slides are')
+        # Slides are laid out as if they were 7.5 inches high, as everywhere here, and brought to the template's size after.
+        self.zoom = height / EMU_INCH / 7.5
+        self.size = (width / EMU_INCH / self.zoom, 7.5)
+        if not 9.0 <= self.size[0] <= 20.0:
+            raise SlideError('the template\'s slides are not in a landscape format (4:3 to about 21:9), which is what slides are laid out for here')
+        layouts = list(presentation.slide_layouts)
+        if not layouts:
+            raise SlideError('the template has no slide layouts to draw on')
+        self.layouts = self._choose(layouts)
+        self.scheme = decktheme.scheme_of(layouts[0].slide_master)
+        self.colors = self._colors(decktheme.background_colour(self.layouts['body'], self.scheme))
+        self.area = self._area()
+
+    @staticmethod
+    def _choose(layouts):
+        """The template's layout for each kind of slide: by what a layout says it is, else by what it holds."""
+        described = []
+        for layout in layouts:
+            kinds = [_kind(placeholder) for placeholder in layout.placeholders]
+            described.append((layout, layout._element.get('type'), [kind for kind in kinds if kind not in _FURNITURE]))
+
+        def find(*tests):
+            for test in tests:
+                for layout, name, kinds in described:
+                    if test(name, kinds):
+                        return layout
+            return None
+
+        titled = lambda kinds: 'TITLE' in kinds or 'CENTER_TITLE' in kinds                                     # noqa: E731
+        texts = lambda kinds: [kind for kind in kinds if kind in {'BODY', 'OBJECT'}]                           # noqa: E731
+        body = find(lambda name, kinds: name == 'obj', lambda name, kinds: name == 'tx',
+                    lambda name, kinds: 'TITLE' in kinds and len(texts(kinds)) == 1 and len(kinds) == 2)
+        title = find(lambda name, kinds: name == 'titleOnly', lambda name, kinds: kinds == ['TITLE']) or body \
+            or find(lambda name, kinds: titled(kinds)) or layouts[0]
+        cover = find(lambda name, kinds: name == 'title', lambda name, kinds: 'CENTER_TITLE' in kinds) or title
+        return {'body': body or title, 'title': title, 'cover': cover,
+                'section': find(lambda name, kinds: name == 'secHead') or cover,
+                'blank': find(lambda name, kinds: name == 'blank', lambda name, kinds: not kinds) or title}
+
+    def _colors(self, background):
+        """The six colours shapes are drawn in, from the theme: what is added then suits the template."""
+        text = self.scheme['tx1']
+        if _contrast(background, text) < 3:
+            text = _on(background)                         # a background that is a picture or was changed on the layout
+        accent, second = self.scheme['accent1'], self.scheme['accent2']
+        if _contrast(accent, background) < 1.5:
+            accent = second if _contrast(second, background) >= 1.5 else _mix(text, background, .3)
+        if _contrast(second, background) < 1.5:
+            second = _mix(text, background, .45)
+        return {'background': background, 'text': text, 'accent': accent, 'accent2': second,
+                'panel': _mix(background, text, .08), 'muted': _mix(text, background, .4)}
+
+    def box(self, shape):
+        """Where a shape stands (its own place or the one it inherits), in the inches slides are laid out in."""
+        from . import decktheme
+        values = decktheme.place(shape)
+        return None if values is None else tuple(value / EMU_INCH / self.zoom for value in values)
+
+    def _area(self):
+        """The room the template keeps for content: its body box, else what lies under its title."""
+        usual = (.7, 1.85, self.size[0] - 1.4, 7.5 - 1.85 - .6)
+        found = None
+        holder = next((item for item in self.layouts['body'].placeholders if _kind(item) in {'BODY', 'OBJECT'}), None)
+        if holder is not None:
+            found = self.box(holder)
+        if found is None:
+            title = next((item for item in self.layouts['title'].placeholders if _kind(item) in {'TITLE', 'CENTER_TITLE'}), None)
+            box = self.box(title) if title is not None else None
+            if box:
+                top = box[1] + box[3] + .2
+                found = (box[0], top, box[2], 7.5 - top - .6)
+        if found is None or found[2] < 4 or found[3] < 2.5 or found[0] < 0 or found[1] < 0 or found[0] + found[2] > self.size[0] + .01 \
+                or found[1] + found[3] > 7.51:
+            found = usual
+        # A title that stands inside that room (a template whose only layout is a title page): content starts under it.
+        left, top, width, height = found
+        for role in ('body', 'title'):
+            title = next((item for item in self.layouts[role].placeholders if _kind(item) in {'TITLE', 'CENTER_TITLE'}), None)
+            box = self.box(title) if title is not None else None
+            if box and box[1] < top + height and box[1] + box[3] > top and top + height - (box[1] + box[3] + .15) >= 2.0:
+                top, height = box[1] + box[3] + .15, top + height - (box[1] + box[3] + .15)
+        return left, top, width, height
+
+    def size_of(self, shape):
+        """The size (points, as slides are laid out here) the template gives this placeholder's text, or None."""
+        from . import decktheme
+        try:
+            styles, _ = decktheme.text_chain(shape)
+            size = decktheme.inherited(styles, 0, self.scheme).get('size')
+        except (AttributeError, KeyError, ValueError):
+            size = None
+        return round(size / self.zoom, 1) if size else None
+
+    @staticmethod
+    def body_of(slide_):
+        """The slide's box for text beside its title, or None."""
+        return next((shape for shape in slide_.placeholders if _kind(shape) in {'BODY', 'OBJECT', 'SUBTITLE'} and shape.has_text_frame), None)
+
+    @staticmethod
+    def furnish(slide_, layout):
+        """The page number and the footer of the layout: a slide shows them only when it carries them itself."""
+        import copy
+        from pptx.oxml.ns import qn
+        for placeholder in layout.placeholders:
+            kind = _kind(placeholder)
+            if kind not in {'SLIDE_NUMBER', 'FOOTER'} or (kind == 'FOOTER' and not placeholder.text_frame.text.strip()):
+                continue
+            element = copy.deepcopy(placeholder._element)
+            # The copy says only what it is; where it stands and how it looks stay the layout's.
+            properties = element.find(qn('p:spPr'))
+            if properties is not None:
+                for child in list(properties):
+                    properties.remove(child)
+            body = element.find(qn('p:txBody'))
+            if body is not None:
+                for name in ('a:bodyPr', 'a:lstStyle'):
+                    node = body.find(qn(name))
+                    if node is not None:
+                        for child in list(node):
+                            node.remove(child)
+                        node.attrib.clear()
+            identity = element.find(qn('p:nvSpPr')).find(qn('p:cNvPr')) if element.find(qn('p:nvSpPr')) is not None else None
+            if identity is None:
+                continue
+            identity.set('id', str(slide_.shapes._next_shape_id))
+            slide_.shapes._spTree.append(element)
+
+    def finish(self, slide_):
+        """After a slide is drawn: boxes of the layout that were not used go, and the slide takes the template's size."""
+        from pptx.oxml.ns import qn
+        for shape in list(slide_.placeholders):
+            if _kind(shape) in _FURNITURE:
+                continue
+            if not shape.has_text_frame or not shape.text_frame.text.strip():
+                shape._element.getparent().remove(shape._element)
+        if abs(self.zoom - 1) < 1e-6:
+            return
+        names = {qn(name): keys for name, keys in _SCALED.items()}
+        roots = [slide_._element]
+        for shape in slide_.shapes:
+            if getattr(shape, 'has_chart', False):
+                roots.append(shape.chart._chartSpace)
+        for root in roots:
+            for node in root.iter():
+                for key in names.get(node.tag, ()):
+                    value = node.get(key)
+                    if value is not None:
+                        try:
+                            node.set(key, str(round(int(value) * self.zoom)))
+                        except ValueError:
+                            pass
+
+
+def template_look(presentation):
+    """The design of a deck that is drawn into a presentation's own masters and layouts."""
+    template = Template(presentation)
+    return {'theme': 'template', 'colors': template.colors, 'fonts': None, 'aspect': 'template', 'size': template.size, 'template': template}
+
+
 def deck_for(presentation, stored):
-    """A deck to draw further slides into a presentation that is already written, in the design it was written with."""
-    if stored is None:
-        raise SlideError('this presentation was not written by pptx_write here, so a slide cannot be drawn in its design yet; '
-                         'change its texts with {slide, shape, paragraph, text}, its shapes with {slide, shape, set}, '
-                         'or write the deck anew with pptx_write')
-    deck = Deck(presentation, design(stored))
+    """A deck to draw further slides into a presentation that is already written: in the design it was written with, or,
+    for a file written from a template or not written here at all, on the file's own layouts and in its own colours."""
+    look = template_look(presentation) if stored is None or stored.get('template') else design(stored)
+    deck = Deck(presentation, look)
     deck.count = len(presentation.slides._sldIdLst)
     return deck
 
@@ -727,7 +1078,8 @@ def build(presentation, args):
     slides = args.get('slides')
     if not isinstance(slides, list) or not 1 <= len(slides) <= 100:
         raise SlideError('slides must contain 1 to 100 slide objects')
-    look = design(args)
+    # With a template the presentation already holds its masters and layouts; the design is theirs.
+    look = template_look(presentation) if args.get('template') else design(args)
     items = [slide(item, index) for index, item in enumerate(slides)]
     deck = Deck(presentation, look)
     sources = []
@@ -743,6 +1095,12 @@ def build(presentation, args):
     for item in items:
         layouts[item['layout']] = layouts.get(item['layout'], 0) + 1
     result = {'slides_written': deck.count, 'design': {'theme': look['theme'], 'aspect': look['aspect'], 'layouts': layouts}}
+    if deck.template is not None:
+        result['design']['canvas'] = f'{round(deck.width * 120)} x 900'      # the units a canvas slide of this template has
+        unused = [key for key in ('theme', 'colors', 'fonts', 'aspect') if key in args]
+        if unused:
+            result['design']['note'] = ('Colours, fonts and the size of the slides are the template\'s; ' + ', '.join(unused)
+                                        + (' was' if len(unused) == 1 else ' were') + ' not used.')
     if deck.adjusted:
         result['adjusted'] = list(dict.fromkeys(deck.adjusted))[:40]
     if deck.shapes:
