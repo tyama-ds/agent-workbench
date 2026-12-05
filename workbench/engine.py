@@ -2449,12 +2449,18 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         if not self._slides_relevant(run):
             # Themes, layouts, tables and charts are described once slides are part of the work; until then
             # pptx_write keeps its short form, so other work does not carry the description.
-            plain = slide_design.PLAIN_WRITE_TOOL
-            file_tools = [tool if tool['name'] != 'pptx_write' else
-                          {**tool, 'description': plain['description'],
+            plain, edit = slide_design.PLAIN_WRITE_TOOL, slide_design.PLAIN_EDIT_TOOL
+            file_tools = [{**tool, 'description': plain['description'],
                            'parameters': {**tool['parameters'], 'properties': {
                                **{key: value for key, value in tool['parameters']['properties'].items()
                                   if key not in slide_design.DESIGN_PROPERTIES}, 'slides': plain['slides']}}}
+                          if tool['name'] == 'pptx_write' else
+                          {**tool, 'description': edit['description'],
+                           'parameters': {**tool['parameters'], 'properties': {**tool['parameters']['properties'], 'operations': edit['operations']}}}
+                          if tool['name'] == 'pptx_edit' else
+                          {**tool, 'description': slide_design.PLAIN_READ_DESCRIPTION,
+                           'parameters': {**tool['parameters'], 'properties': {'path': tool['parameters']['properties']['path']}}}
+                          if tool['name'] == 'pptx_read' else tool
                           for tool in file_tools]
         if not self._slide_view_ready(run, agent):
             # A picture of a slide is offered where it can be seen: slides are part of the work, and this agent's

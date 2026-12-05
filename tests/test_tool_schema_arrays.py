@@ -91,9 +91,18 @@ def test_pptx_schemas_describe_slide_body_and_integer_edit_targets(office_schema
     assert slide["properties"]["table"] == {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}
     series = slide["properties"]["chart"]["properties"]["series"]["items"]
     assert series["properties"]["values"] == {"type": "array", "items": {"type": "number"}}
+    # pptx_edit takes several forms of operation (a text edit, one slide written anew, one shape changed ...), so no
+    # field is required of all of them; a shape is named by its number or its id.
     operation = office_schemas["pptx_edit"]["properties"]["operations"]["items"]
-    assert operation["type"] == "object"
-    assert set(operation["required"]) == set(operation["properties"]) == {"slide", "shape", "paragraph", "text"}
-    assert operation["properties"]["text"] == {"type": "string"}
-    for name in ("slide", "shape", "paragraph"):
+    assert operation["type"] == "object" and "required" not in operation and operation["additionalProperties"] is False
+    assert {"slide", "shape", "paragraph", "text", "replace", "set", "delete", "insert_before", "slides", "add"} <= set(operation["properties"])
+    assert operation["properties"]["text"] == {"type": "string"} and operation["properties"]["shape"]["type"] == ["integer", "string"]
+    for name in ("slide", "paragraph", "insert_before", "move_before"):
         assert operation["properties"][name]["type"] == "integer"
+    assert operation["properties"]["slides"]["items"] == slide and operation["properties"]["replace"] == slide
+    # While slides are not part of the work the tool keeps the form it always had: the text edit alone.
+    from workbench.slides import PLAIN_EDIT_TOOL
+    plain = PLAIN_EDIT_TOOL["operations"]["items"]
+    assert set(plain["required"]) == set(plain["properties"]) == {"slide", "shape", "paragraph", "text"}
+    for name in ("slide", "shape", "paragraph"):
+        assert plain["properties"][name]["type"] == "integer"
