@@ -33,7 +33,7 @@ _DESIGN_KEYS = ('theme', 'colors', 'fonts', 'aspect', 'template')
 FORMS = ('{slide, replace: {a slide as in pptx_write}}, {slide, set: {title, body, ...}} (the fields to change), '
          '{slide, delete: true}, {slide, move_before: n}, {insert_before: n, slides: [...]}, '
          '{slide, shape: "id", set: {x, y, w, h, text, fill, ...}}, {slide, shape: "id", delete: true}, '
-         '{slide, add: [shapes]}, and the text edit {slide, shape, paragraph, text}')
+         '{slide, add: [shapes]}, {slide, arrange: [steps]}, and the text edit {slide, shape, paragraph, text}')
 
 
 class EditError(ValueError):
@@ -166,6 +166,68 @@ def _walk(items, ident):
     return None
 
 
+def _out_of_line(raw, ident):
+    """Take a shape out of the slide's arrange steps; a step that is left with nothing to do goes too. True: it was in one."""
+    steps, found, kept = raw.get('arrange'), False, []
+    if not isinstance(steps, list):
+        return False
+    for step in steps:
+        if isinstance(step, dict) and isinstance(step.get('shapes'), list) and (ident in step['shapes'] or step.get('to') == ident):
+            found = True
+            if step.get('to') == ident:
+                continue
+            step = {**step, 'shapes': [name for name in step['shapes'] if name != ident]}
+            least = 1 if 'to' in step else 3 if 'distribute' in step and 'gap' not in step else 2
+            if len(step['shapes']) < least:
+                continue
+        kept.append(step)
+    if kept:
+        raw['arrange'] = kept
+    else:
+        raw.pop('arrange', None)
+    return found
+
+
+def _arrange(changes, index, steps):
+    """Put shapes of a canvas slide in line. A slide with its description keeps the steps and is drawn again; on any
+    other slide the shapes are moved as they stand, named by their names."""
+    slide, where = changes.slide(index), _where(index)
+    raw = changes.held.get(slide.slide_id)
+    if raw is not None and isinstance(raw.get('shapes'), list) and isinstance(steps, list):
+        raw = copy.deepcopy(raw)
+        raw['arrange'] = [*(raw.get('arrange') or []), *steps]
+        changes.replace(index, raw)
+        return
+    from pptx.oxml.ns import qn
+    from pptx.util import Emu
+    emu = drawing.EMU
+    named = {}
+    for shape in slide.shapes:
+        if shape.name and shape._element.tag != qn('p:cxnSp'):
+            named[shape.name] = None if shape.name in named else shape       # a name two shapes carry names neither
+    named = {name: shape for name, shape in named.items() if shape is not None}
+    boxes = {name: [shape.left / emu, shape.top / emu, shape.width / emu, shape.height / emu] for name, shape in named.items()}
+    before = {name: list(box) for name, box in boxes.items()}
+    high = changes.presentation.slide_height / emu
+    try:
+        # Units are those of the canvas: the slide is 900 high, whatever its size in inches.
+        scaled = {name: [value * 7.5 / high for value in box] for name, box in boxes.items()}
+        drawing.arrange_boxes(scaled, steps, (0.0, 0.0, changes.presentation.slide_width / emu * 7.5 / high, 7.5))
+    except drawing.DrawingError as exc:
+        raise EditError(f'{where}: {exc}') from None
+    left = 0
+    for name, box in scaled.items():
+        box = [value * high / 7.5 for value in box]
+        if all(abs(a - b) < 1e-6 for a, b in zip(box, before[name])):
+            continue
+        shape = named[name]
+        shape.left, shape.top, shape.width, shape.height = (Emu(round(value * emu)) for value in box)
+        left += _follow(slide, shape)
+    changes.held.pop(slide.slide_id, None)
+    if left:
+        changes.notes.append(f'{where}: {left} connector(s) joined to a moved shape could not be led after it; check them (pptx_view)')
+
+
 def _prune(items):
     """Take out a group, row, column or grid that was left without shapes: it has nothing to draw."""
     for item in list(items):
@@ -201,7 +263,7 @@ class _Changes:
         self.original = list(presentation.slides)            # numbers mean the deck before this call
         self.ids = [slide.slide_id for slide in self.original]
         self.gone, self.rebuilt, self.deck = set(), {}, None  # rebuilt: original slide id -> the slides that took its place
-        self.adjusted, self.to_fix, self.notes, self.counts = [], [], [], {}
+        self.adjusted, self.to_fix, self.to_polish, self.notes, self.counts = [], [], [], [], {}
         self.text_edits = 0
 
     # -- finding things
@@ -235,10 +297,11 @@ class _Changes:
         deck = self.builder()
         where = _where(index)
         item = slides.slide(raw, index, where=where)
-        marks = len(deck.adjusted), len(deck.to_fix)
+        marks = len(deck.adjusted), len(deck.to_fix), len(deck.to_polish)
         made = deck.add(item, where=where)
         self.adjusted += deck.adjusted[marks[0]:]
         self.to_fix += deck.to_fix[marks[1]:]
+        self.to_polish += deck.to_polish[marks[2]:]
         entries = self.presentation.slides._sldIdLst
         for slide in made:
             entry = self.entry(slide)
@@ -308,16 +371,21 @@ def _shape_by_description(changes, index, ident, operation):
         return False
     items, number = found
     if 'set' in operation:
-        for key, value in _object(operation['set'], 'set').items():
+        values = _object(operation['set'], 'set')
+        for key, value in values.items():
             if value is None:
                 items[number].pop(key, None)
             else:
                 items[number][key] = value
+        if set(values) & {'x', 'y', 'w', 'h'} and _out_of_line(raw, ident):
+            # The place said now is the one that counts: the shape leaves the steps that put it in line before.
+            changes.notes.append(f'{_where(index)}: "{ident}" was taken out of the slide\'s arrange steps, so that it stays where you put it')
     else:
         del items[number]
         dropped = []
         _unlink(raw['shapes'], ident, dropped)
         _prune(raw['shapes'])
+        _out_of_line(raw, ident)
         if dropped:
             changes.adjusted.append(f'{_where(index)}: removed with "{ident}", because they joined it: ' + ', '.join(dropped))
         if not raw['shapes']:
@@ -539,6 +607,9 @@ def apply(presentation, operations, build_deck):
                 if not _shape_by_description(changes, index, operation['shape'], operation):
                     _shape_directly(changes, index, operation['shape'], operation)
                 changes.count('shapes_changed' if 'set' in operation else 'shapes_deleted')
+            elif keys == {'slide', 'arrange'}:
+                _arrange(changes, _index(changes, operation), operation['arrange'])
+                changes.count('slides_arranged')
             elif keys == {'slide', 'add'}:
                 _add_shapes(changes, _index(changes, operation), operation['add'])
                 changes.count('shapes_added')
@@ -559,7 +630,7 @@ def apply(presentation, operations, build_deck):
     result = {'slides': len(presentation.slides), **changes.counts}
     if changes.text_edits:
         result['formatting_note'] = 'Edited paragraphs retain first-run formatting; complex layout is not redesigned.'
-    for key, notes in (('adjusted', changes.adjusted), ('to_fix', changes.to_fix), ('notes', changes.notes)):
+    for key, notes in (('adjusted', changes.adjusted), ('to_fix', changes.to_fix), ('to_polish', changes.to_polish), ('notes', changes.notes)):
         if notes:
             result[key] = list(dict.fromkeys(notes))[:40]
     return result

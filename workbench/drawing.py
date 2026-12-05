@@ -14,6 +14,7 @@ a text hidden behind a later shape).
 """
 from __future__ import annotations
 
+import json
 import math
 import re
 import unicodedata
@@ -493,6 +494,21 @@ def _fit_text(prim, label, canvas, share=(1, 1)):
     if not prim['text']:
         return
     from .slides import _units, fit, height_needed
+    if 'asked' in prim:
+        # Fitted once more (the shape was given another size): what was said about the first fit no longer holds.
+        for notes, said in zip((canvas.adjusted, canvas.to_fix), prim['said']):
+            for note in said:
+                if note in notes:
+                    notes.remove(note)
+        prim['size'] = prim['asked']
+    prim['asked'], prim['share'], marks = prim['size'], share, (len(canvas.adjusted), len(canvas.to_fix))
+    try:
+        _fit(prim, label, canvas, share, _units, fit, height_needed)
+    finally:
+        prim['said'] = (canvas.adjusted[marks[0]:], canvas.to_fix[marks[1]:])
+
+
+def _fit(prim, label, canvas, share, _units, fit, height_needed):
     width, height = prim['w'] * share[0] - .16, prim['h'] * share[1] - .1
     if width <= .2 or height <= .12:
         canvas.to_fix.append(f'{label}: the shape is too small for its text; make it larger or move the text into a text shape beside it')
@@ -674,7 +690,7 @@ def _image(item, label, canvas, box):
         place = _box(item, label, box, need=False) or _area(canvas)
     (left, top, width, height), crop = pictures.placed(picture, place, fit)
     prim = {'kind': 'picture', 'x': left, 'y': top, 'w': width, 'h': height, 'crop': crop, 'blob': picture['blob'], 'alt': _clean(alt).strip(),
-            'label': label, 'rot': _number(item.get('rotation', 0), f'{label} rotation', -360, 360) % 360}
+            'pixels': (picture['width'], picture['height']), 'label': label, 'rot': _number(item.get('rotation', 0), f'{label} rotation', -360, 360) % 360}
     _register(item, prim, label, canvas)
     return prim
 
@@ -1038,6 +1054,208 @@ def check(prims, canvas):
     return list(dict.fromkeys(notes))[:30]
 
 
+# --- putting shapes in line ---------------------------------------------------------------------
+
+ALIGN = ('left', 'center', 'right', 'top', 'middle', 'bottom')
+ARRANGE_TEXT = ('{"align": "left|center|right|top|middle|bottom", "shapes": [ids], "to": an id or "slide" (optional)}, '
+                '{"distribute": "horizontal|vertical", "shapes": [ids], "gap": units (optional)}, '
+                '{"same": "width|height|size", "shapes": [ids], "to": an id (optional)}')
+
+
+def arrange_boxes(boxes, steps, room):
+    """Put boxes in line, one step after the other. ``boxes``: {id: [x, y, w, h]} in inches, changed in place;
+    ``room``: the (x, y, w, h) that "slide" means. Returns the ids whose size was changed."""
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 40:
+        raise DrawingError('arrange is a list of 1 to 40 steps, each one of: ' + ARRANGE_TEXT)
+    known = ', '.join(sorted(boxes)[:20]) or 'none'
+    resized = set()
+    for number, step in enumerate(steps, 1):
+        label = f'arrange step {number}'
+        verbs = [key for key in ('align', 'distribute', 'same') if isinstance(step, dict) and key in step]
+        if len(verbs) != 1 or set(step) - {'align', 'distribute', 'same', 'shapes', 'to', 'gap'}:
+            raise DrawingError(f'{label}: a step is one of: ' + ARRANGE_TEXT)
+        verb, names, to = verbs[0], step.get('shapes'), step.get('to')
+        if (not isinstance(names, list) or not 1 <= len(names) <= 60 or not all(isinstance(name, str) for name in names)
+                or len(set(names)) != len(names)):
+            raise DrawingError(f'{label}: shapes is the list of the ids of the shapes to put in line, each once')
+        for name in [*names, *([to] if to is not None and to != 'slide' else [])]:
+            if not isinstance(name, str) or name not in boxes:
+                raise DrawingError(f'{label}: there is no shape with the id "{str(name)[:40]}" on this slide (ids: {known}). '
+                                   'Give the shapes an id to arrange them')
+        if verb == 'align':
+            how = _choice(step['align'], f'{label} align', ALIGN, '')
+            if to == 'slide':
+                left, top, width, height = room
+            elif to is not None:
+                left, top, width, height = boxes[to]
+            elif len(names) >= 2:
+                left, top = min(boxes[name][0] for name in names), min(boxes[name][1] for name in names)
+                width = max(boxes[name][0] + boxes[name][2] for name in names) - left
+                height = max(boxes[name][1] + boxes[name][3] for name in names) - top
+            else:
+                raise DrawingError(f'{label}: align needs two or more shapes, or "to": the id of the shape (or "slide") to align with')
+            for name in names:
+                box = boxes[name]
+                if name == to:
+                    continue
+                if how == 'left':
+                    box[0] = left
+                elif how == 'center':
+                    box[0] = left + (width - box[2]) / 2
+                elif how == 'right':
+                    box[0] = left + width - box[2]
+                elif how == 'top':
+                    box[1] = top
+                elif how == 'middle':
+                    box[1] = top + (height - box[3]) / 2
+                else:
+                    box[1] = top + height - box[3]
+        elif verb == 'distribute':
+            axis = 0 if _choice(step['distribute'], f'{label} distribute', ('horizontal', 'vertical'), '') == 'horizontal' else 1
+            if to is not None:
+                raise DrawingError(f'{label}: distribute spaces its shapes between the first and the last; it takes no "to"')
+            order = sorted(names, key=lambda name: boxes[name][axis] + boxes[name][axis + 2] / 2)
+            if 'gap' in step:
+                if len(order) < 2:
+                    raise DrawingError(f'{label}: distribute needs two or more shapes')
+                gap = _number(step['gap'], f'{label} gap', 0, 4000) * UNIT
+            elif len(order) >= 3:
+                # The outer two stay where they are; the room between them is shared out evenly.
+                span = boxes[order[-1]][axis] + boxes[order[-1]][axis + 2] - boxes[order[0]][axis]
+                gap = (span - sum(boxes[name][axis + 2] for name in order)) / (len(order) - 1)
+            else:
+                raise DrawingError(f'{label}: distribute needs three or more shapes (the outer two stay, the others are spaced '
+                                   'evenly between them), or a gap in units')
+            cursor = boxes[order[0]][axis]
+            for name in order:
+                boxes[name][axis] = cursor
+                cursor += boxes[name][axis + 2] + gap
+        else:
+            how = _choice(step['same'], f'{label} same', ('width', 'height', 'size'), '')
+            if to == 'slide' or (to is None and len(names) < 2):
+                raise DrawingError(f'{label}: same needs two or more shapes (they take the size of the first), or "to": the id of the shape to match')
+            model = boxes[to if to is not None else names[0]]
+            for name in names:
+                box = boxes[name]
+                wanted = (model[2] if how != 'height' else box[2], model[3] if how != 'width' else box[3])
+                if abs(wanted[0] - box[2]) > 1e-6 or abs(wanted[1] - box[3]) > 1e-6:
+                    box[2], box[3] = wanted
+                    resized.add(name)
+    return resized
+
+
+def _move(prim, dx, dy):
+    if prim['kind'] == 'group':
+        for child in prim['children']:
+            _move(child, dx, dy)
+        return
+    if prim['kind'] == 'connector':
+        if 'x1' in prim:
+            prim['x1'], prim['y1'], prim['x2'], prim['y2'] = prim['x1'] + dx, prim['y1'] + dy, prim['x2'] + dx, prim['y2'] + dy
+        return
+    prim['x'], prim['y'] = prim['x'] + dx, prim['y'] + dy
+    if prim['kind'] == 'path':
+        prim['parts'] = transform_path(prim['parts'], (1, 0, 0, 1, dx, dy))
+
+
+def _arrange(steps, canvas):
+    """The slide's arrange steps: shapes are put in line by their ids, after they were placed and before lines join them."""
+    boxes = {}
+    for name, prim in canvas.named.items():
+        if prim['kind'] in {'group', 'connector'}:
+            found = _bounds(prim)
+            if found:
+                boxes[name] = [found[0], found[1], found[2] - found[0], found[3] - found[1]]
+        else:
+            boxes[name] = [prim['x'], prim['y'], prim['w'], prim['h']]
+    before = {name: list(box) for name, box in boxes.items()}
+    resized = arrange_boxes(boxes, steps, (0.0, canvas.top, canvas.width, canvas.height - canvas.top))
+    for name, box in boxes.items():
+        prim, old = canvas.named[name], before[name]
+        if name in resized:
+            if prim['kind'] not in {'preset', 'text'}:
+                raise DrawingError(f'arrange: "{name[:40]}" keeps the size it has (a picture, a free form, a line or a group is not '
+                                   'stretched); "same" works on shapes and texts')
+            prim['w'], prim['h'] = box[2], box[3]
+            _fit_text(prim, prim['label'], canvas, prim.get('share', (1, 1)))
+        if abs(box[0] - old[0]) > 1e-9 or abs(box[1] - old[1]) > 1e-9:
+            _move(prim, box[0] - old[0], box[1] - old[1])
+
+
+def polish(prims, canvas):
+    """What would make a canvas look finished: not wrong, but the eye catches it. Shapes that are almost in line or
+    almost of one size, uneven gaps, small text, a picture shown larger than its pixels allow."""
+    notes = []
+    boxed = [prim for prim in prims if prim['kind'] in {'preset', 'text', 'picture'} and not prim.get('part_of')
+             and not prim.get('tag') and not prim.get('rot')][:40]
+    name = lambda prim: f'"{prim["id"]}"' if prim.get('id') else prim['label']       # noqa: E731
+    near = lambda a, b: UNIT * .6 < abs(a - b) <= UNIT * 8                             # noqa: E731
+
+    def both(a, b):
+        # The ids to name in the step, where both shapes have one.
+        return json.dumps([a['id'], b['id']], ensure_ascii=False) if a.get('id') and b.get('id') else '[their ids]'
+    lines, sizes = [], []
+    for index, first in enumerate(boxed):
+        for second in boxed[index + 1:]:
+            a, b = first, second
+            apart = max(a['x'] - b['x'] - b['w'], b['x'] - a['x'] - a['w']), max(a['y'] - b['y'] - b['h'], b['y'] - a['y'] - a['h'])
+            if apart[0] < -.02 and apart[1] < -.02:
+                continue                                 # one lies on the other: a label on a box, a picture in a frame
+            for key, how, word in (('x', 'left', 'left edges'), ('y', 'top', 'tops')):
+                side = 'w' if key == 'x' else 'h'
+                edges = ((a[key], b[key], how, word), (a[key] + a[side] / 2, b[key] + b[side] / 2, 'center' if key == 'x' else 'middle', 'middles'),
+                         (a[key] + a[side], b[key] + b[side], 'right' if key == 'x' else 'bottom', 'right edges' if key == 'x' else 'bottoms'))
+                if any(abs(one - other) <= UNIT * .6 for one, other, _, _ in edges):
+                    continue                             # in line by one of the three: the others differ because the sizes do
+                # Only neighbours count: side by side for tops, one above the other for left edges.
+                if (apart[1] if key == 'x' else apart[0]) > 3.0:
+                    continue
+                for one, other, how, word in edges:
+                    if near(one, other):
+                        lines.append(f'{name(a)} and {name(b)} are almost in line (their {word} are {_units_text(abs(one - other))} units apart); '
+                                     f'put them in line with arrange: {{"align": "{how}", "shapes": {both(a, b)}}}')
+                        break
+            for side, word in (('w', 'width'), ('h', 'height')):
+                if near(a[side], b[side]) and a['kind'] == b['kind'] != 'text':
+                    sizes.append(f'{name(a)} and {name(b)} are almost of one {word} ({_units_text(a[side])} and {_units_text(b[side])} units); '
+                                 f'make them equal with arrange: {{"same": "{word}", "shapes": {both(a, b)}}}')
+    notes += lines[:4] + sizes[:3]
+    # Three or more shapes of one row (or one column) with gaps that differ.
+    for axis, side, other, far, how in (('x', 'w', 'y', 'h', 'horizontal'), ('y', 'h', 'x', 'w', 'vertical')):
+        rows = {}
+        for prim in boxed:
+            if prim['kind'] != 'text':
+                rows.setdefault((round(prim[other] / (UNIT * 4)), round(prim[far] / (UNIT * 4))), []).append(prim)
+        for row in rows.values():
+            row.sort(key=lambda prim: prim[axis])
+            gaps = [second[axis] - first[axis] - first[side] for first, second in zip(row, row[1:])]
+            if len(row) >= 3 and min(gaps) > 0 and UNIT * 2 < max(gaps) - min(gaps) and max(gaps) <= 2.5 * min(gaps):
+                notes.append(f'{name(row[0])} to {name(row[-1])} stand in a line with uneven gaps ({", ".join(_units_text(gap) for gap in gaps[:6])} '
+                             f'units); space them evenly with arrange: {{"distribute": "{how}", "shapes": [their ids]}}')
+    small = [prim for prim in prims if prim['kind'] in {'preset', 'text', 'path'} and prim.get('text') and not prim.get('tag')
+             and not prim.get('part_of') and (prim.get('size') or 12) < 11]
+    if small:
+        notes.append(f'{len(small)} text(s) are set below 11 pt (for example {name(small[0])} at {small[0]["size"]:g} pt), which is hard to read '
+                     'on a screen in a room; give them more room or fewer words')
+    used = sorted({prim['size'] for prim in boxed if prim['kind'] != 'picture' and prim.get('text') and prim.get('size')})
+    if len(used) > 4:
+        notes.append(f'the slide uses {len(used)} text sizes ({", ".join(f"{size:g}" for size in used)} pt); two or three look calmer. '
+                     'Give shapes of one kind the same size')
+    for prim in boxed:
+        edge = min(prim['x'], prim['y'] if not canvas.top else 1.0, canvas.width - prim['x'] - prim['w'], canvas.height - prim['y'] - prim['h'])
+        if UNIT * 1.5 < edge < UNIT * 14:
+            notes.append(f'{name(prim)} stands {_units_text(edge)} units from the edge of the slide; keep a margin of 40 or more, '
+                         'or let it run to the edge')
+            break
+    for prim in prims:
+        if prim['kind'] == 'picture' and prim.get('pixels'):
+            shown = prim['pixels'][0] * (1 - prim['crop'][0] - prim['crop'][2]) / max(prim['w'], .01)
+            if shown < 70:
+                notes.append(f'{name(prim)} is shown larger than its pixels allow ({shown:.0f} to the inch) and will look blurred; '
+                             'show it smaller or use a larger picture')
+    return list(dict.fromkeys(notes))[:10]
+
+
 # --- SVG ----------------------------------------------------------------------------------------
 
 _SVG_DEFAULT = {'fill': 'black', 'stroke': 'none', 'stroke-width': '1', 'opacity': 1.0, 'fill-opacity': '1', 'stroke-opacity': '1',
@@ -1394,12 +1612,22 @@ def _svg_text(element, matrix, look, state, name, scale):
 
 # --- one canvas ---------------------------------------------------------------------------------
 
-def canvas(items, colors, width, height, top=0.0, pictures=None):
-    """The prims of one canvas slide and what to tell the model: (prims, adjusted, to_fix)."""
+def sheet(items, colors, width, height, top=0.0, pictures=None, arrange=None):
+    """One canvas slide worked out: {'prims', 'adjusted', 'to_fix', 'to_polish'}."""
     state = Canvas(colors, width, height, top, pictures)
     prims = shapes(items, state)
+    if arrange is not None:
+        _arrange(arrange, state)
+    flat = list(prims)
     prims += connect(state)
-    return prims, list(dict.fromkeys(state.adjusted))[:20], list(dict.fromkeys([*state.to_fix, *check(prims, state)]))[:30]
+    to_fix = list(dict.fromkeys([*state.to_fix, *check(prims, state)]))[:30]
+    return {'prims': prims, 'adjusted': list(dict.fromkeys(state.adjusted))[:20], 'to_fix': to_fix, 'to_polish': polish(flat, state)}
+
+
+def canvas(items, colors, width, height, top=0.0, pictures=None):
+    """The prims of one canvas slide and what to tell the model: (prims, adjusted, to_fix)."""
+    found = sheet(items, colors, width, height, top, pictures)
+    return found['prims'], found['adjusted'], found['to_fix']
 
 
 def count(prims):

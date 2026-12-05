@@ -64,7 +64,7 @@ SLIDE_SCHEMA = {'type': 'object', 'properties': {
             'required': ['name', 'values'], 'additionalProperties': False}}},
         'required': ['type', 'categories', 'series'], 'additionalProperties': False},
     'shapes': {'type': 'array', 'items': SHAPE_SCHEMA}, 'title_shown': {'type': 'boolean'},
-    'image': TEXT, 'notes': TEXT}, 'required': ['title'], 'additionalProperties': False}
+    'arrange': OBJECTS, 'image': TEXT, 'notes': TEXT}, 'required': ['title'], 'additionalProperties': False}
 DESIGN_PROPERTIES = {
     'theme': {'type': 'string', 'enum': list(THEMES)},
     'colors': {'type': 'object', 'properties': {key: TEXT for key in ('background', 'text', 'accent', 'accent2')},
@@ -100,8 +100,11 @@ PPTX_WRITE_DESCRIPTION = (
     'follows; cover fills the place and cuts the overhang). Look: fill and line take "2563EB", a theme name (accent, '
     'accent2, text, muted, panel, background) or "none"; fill may be {"gradient":[colours],"angle":90}; opacity 0-100, '
     'line_width (pt), dash (solid|dash|dot), rotation (degrees), size (pt; left out, the text is fitted), color, bold, '
-    'align, valign. The result lists under to_fix what is wrong with the placement (outside the slide, texts on each '
-    'other, text that does not fit): correct that with pptx_edit, which changes one slide or one shape.')
+    'align, valign. arrange (a list on the canvas slide) puts shapes in line by their ids after they are placed: '
+    '{align: left|center|right|top|middle|bottom, shapes: [ids], to: an id or "slide"}, {distribute: horizontal|vertical, '
+    'shapes: [ids], gap}, {same: width|height|size, shapes: [ids]}. The result lists under to_fix what is wrong with the placement (outside the slide, texts on each '
+    'other, text that does not fit): correct that with pptx_edit, which changes one slide or one shape. to_polish lists '
+    'what is not wrong but would look more finished (shapes almost in line, uneven gaps, small text, a long list).')
 PPTX_VIEW_DESCRIPTION = (
     'Look at one slide of a PPTX: the application draws the slide as a picture (PowerPoint is not started) and attaches it '
     'to this result for you to see. Use it after pptx_write to check a canvas slide or a drawing: whether shapes overlap, '
@@ -118,7 +121,8 @@ PPTX_EDIT_DESCRIPTION = (
     '{slide, delete: true}; {slide, move_before: n}; '
     '{slide, shape: "id", set: {x, y, w, h, text, fill, line, ...}} changes one shape of a canvas slide and draws the slide '
     'again, so connectors and the fitted text follow; {slide, shape: "id", delete: true}; {slide, add: [shapes]} adds shapes '
-    'to a canvas slide; {slide, shape, paragraph, text} replaces the text of one paragraph. A slide that was not written by '
+    'to a canvas slide; {slide, arrange: [steps]} puts shapes of a canvas slide in line (align, distribute, same, as in '
+    'pptx_write); {slide, shape, paragraph, text} replaces the text of one paragraph. A slide that was not written by '
     'pptx_write here, or was changed since (pptx_read lists the others under spec_slides), has no description to draw '
     'from: its shapes are then changed as they stand (shape by number or name; x, y, w, h in canvas units, rotation, text, '
     'fill, line, line_width), and {slide, set} is refused; replace and insert_before work there too, and draw the new slides '
@@ -138,7 +142,7 @@ EDIT_OPERATION = {'type': 'object', 'properties': {
     'slide': {'type': 'integer'}, 'shape': {'type': ['integer', 'string']}, 'paragraph': {'type': 'integer'}, 'text': TEXT,
     'replace': SLIDE_SCHEMA, 'set': {'type': 'object'}, 'delete': {'type': 'boolean'}, 'move_before': {'type': 'integer'},
     'insert_before': {'type': 'integer'}, 'slides': {'type': 'array', 'items': SLIDE_SCHEMA},
-    'add': {'type': 'array', 'items': SHAPE_SCHEMA}}, 'additionalProperties': False}
+    'add': {'type': 'array', 'items': SHAPE_SCHEMA}, 'arrange': OBJECTS}, 'additionalProperties': False}
 # What pptx_write looks like to a model while slides are not part of the work: the short form it always had.
 PLAIN_WRITE_TOOL = {'description': 'Create or explicitly replace a PPTX from slides [{title,body:[text]}].',
                     'slides': {'type': 'array', 'items': {'type': 'object', 'properties': {'title': TEXT, 'body': TEXTS},
@@ -152,8 +156,9 @@ SLIDES_POLICY = (
     'result: it lists text that was made smaller or moved to a following slide. For a diagram, a process or a picture '
     'use a canvas slide: a flow, row, column or grid places the shapes for you, a tree, timeline, matrix, cycle, pyramid, '
     'funnel, gantt or steps diagram is drawn from its content alone, connectors join shapes by their ids, '
-    'and an svg draws freely. A picture file (PNG or JPEG: a photo, a screenshot, a chart you saved) goes on an image '
-    'slide or, as an image shape, on a canvas. When the result has to_fix, correct what it names. To change a deck that is written, use '
+    'and an svg draws freely; arrange puts shapes in line and spaces them evenly, so you need not work that out. A picture file (PNG or JPEG: a photo, a screenshot, a chart you saved) goes on an image '
+    'slide or, as an image shape, on a canvas. When the result has to_fix, correct what it names; to_polish names what '
+    'would look more finished, and is worth one more pptx_edit when the deck matters. To change a deck that is written, use '
     'pptx_edit (replace one slide, set one shape) instead of writing the whole file again.')
 # Added when the human has set a company template in the settings.
 TEMPLATE_POLICY = (' A company template is set for this application: pptx_write draws every deck in its design (its slide '
@@ -303,8 +308,9 @@ def slide(item, index, where=None):
         if type(item.get('title_shown', True)) is not bool:
             raise SlideError(f'{where}: title_shown must be true or false')
         result['shapes'], result['title_shown'] = item['shapes'], item.get('title_shown', True)
-    elif 'shapes' in item or 'title_shown' in item:
-        raise SlideError(f'{where}: shapes and title_shown belong to a slide with "layout": "canvas"')
+        result['arrange'] = item.get('arrange')
+    elif 'shapes' in item or 'title_shown' in item or 'arrange' in item:
+        raise SlideError(f'{where}: shapes, arrange and title_shown belong to a slide with "layout": "canvas"')
     return result
 
 
@@ -390,7 +396,7 @@ class Deck:
         self.template = look.get('template')
         if self.template is None:
             presentation.slide_width, presentation.slide_height = Inches(self.width), Inches(self.height)
-        self.adjusted, self.to_fix, self.count, self.shapes = [], [], 0, 0
+        self.adjusted, self.to_fix, self.to_polish, self.count, self.shapes = [], [], [], 0, 0
         self.files, self.pictures = None, {}             # files: reads a picture file by its path; pictures: those read so far
         self.margin = .7 if self.width > 11 else .55
         self.inner = self.width - 2 * self.margin
@@ -837,13 +843,13 @@ class Deck:
         else:
             slide_._element.cSld.set('name', item['title'][:80])  # no title is shown; the slide keeps it as its name
         try:
-            prims, adjusted, to_fix = drawing.canvas(item['shapes'], self.colors, self.width, self.height, top, self.picture)
+            found = drawing.sheet(item['shapes'], self.colors, self.width, self.height, top, self.picture, item.get('arrange'))
         except drawing.DrawingError as exc:
             raise SlideError(f'{where}: {exc}') from None
-        drawing.write(self, slide_.shapes, prims)
-        self.shapes += drawing.count(prims)
-        self.adjusted += [f'{where}: {note}' for note in adjusted]
-        self.to_fix += [f'{where}: {note}' for note in to_fix]
+        drawing.write(self, slide_.shapes, found['prims'])
+        self.shapes += drawing.count(found['prims'])
+        for key in ('adjusted', 'to_fix', 'to_polish'):
+            getattr(self, key).extend(f'{where}: {note}' for note in found[key])
         self._notes(slide_, item['notes'])
 
     def _chart(self, item, where):
@@ -1178,6 +1184,31 @@ def deck_for(presentation, stored, files=None):
     return deck
 
 
+def finish_notes(items):
+    """What a look over the whole deck finds: nothing is wrong, but it would read better."""
+    notes, titles = [], {}
+    for number, item in enumerate(items, 1):
+        lines = [line for line in item['body'] if line.strip()]
+        if item['layout'] == 'bullets' and len(lines) > 6:
+            notes.append(f'slide {number}: {len(lines)} lines in one list; a slide reads best with five or fewer. Split it, or keep the '
+                         'detail for the notes')
+        long = [line for line in lines if _units(line) > 40] if item['layout'] == 'bullets' else []
+        if len(long) >= 2:
+            notes.append(f'slide {number}: {len(long)} lines of the list are whole sentences; a line of a few words is read at a glance')
+        if item['layout'] not in {'cover', 'section'} and item['title'].strip():
+            titles.setdefault(' '.join(item['title'].split()).casefold(), []).append(number)
+    for numbers in titles.values():
+        if len(numbers) > 1:
+            notes.append('slides ' + ', '.join(map(str, numbers[:8])) + ' have the same title; a title that says what its own slide '
+                         'shows helps the reader find the place')
+    kinds = [item['layout'] for item in items]
+    if len(items) >= 6 and kinds[0] != 'cover':
+        notes.append('the deck opens without a cover slide; a cover with the title and the occasion gives it a beginning')
+    if len(items) >= 12 and 'section' not in kinds:
+        notes.append(f'{len(items)} slides without a section slide; divide the deck into parts so the audience knows where it is')
+    return notes[:12]
+
+
 def build(presentation, args, files=None):
     """Draw pptx_write's slides into an empty presentation. Returns what to report beside the saved file."""
     slides = args.get('slides')
@@ -1215,6 +1246,9 @@ def build(presentation, args, files=None):
         result['design']['pictures'] = len(deck.pictures)
     if deck.to_fix:
         result['to_fix'] = list(dict.fromkeys(deck.to_fix))[:40]
+    polish = list(dict.fromkeys([*deck.to_polish, *finish_notes(items)]))[:20]
+    if polish:
+        result['to_polish'] = polish
     if len(items) >= 4 and set(layouts) == {'bullets'}:
         result['design_note'] = ('Every slide is a bulleted list. A deck reads better with a cover, section slides, a kpi slide '
                                  'for a headline figure and a table or chart for comparisons; see the layouts of pptx_write.')
