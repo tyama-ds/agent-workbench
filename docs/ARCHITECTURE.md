@@ -1300,3 +1300,61 @@ the save result. The engine shows the long form of `pptx_write` and
   loader as `pptx_read`, and the PNG is returned as base64 in JSON. The
   page shows it as a `data:` image (the content security policy allows
   no `blob:`).
+
+## Parts of a deck, templates, pictures, alignment, previews, icons (0.1.1.dev107)
+
+- **What a deck remembers** (`workbench/deckedit.py`). `after_build`
+  writes one custom XML part into the file: the design the deck was
+  written with and, per slide id, the slide as `pptx_write` took it
+  plus `fingerprint(slide)` (a hash over places, sizes, texts, colours
+  and the hashes of pictures). `held(presentation)` returns only the
+  records whose print still matches. `apply(presentation, operations,
+  deck_for)` works on a `_Changes` object: a described slide is changed
+  in its description and drawn again (`Deck` of `slides.py`), any other
+  slide is changed in the XML as it stands. Numbers in operations mean
+  the deck before the call. The stored description is data from a file:
+  it goes through the same validation as an argument of `pptx_write`.
+- **Diagrams** are functions in `drawing.py` that turn content into the
+  same prims the other shapes give (`part_of` marks the prims of one
+  diagram so the checks treat them as one figure).
+- **Template mode** (`slides.py`, `Template`). The template is loaded as
+  the presentation to write into, its own slides are taken out, and a
+  layout is chosen for each kind of slide (cover, section, title and
+  body, title only). The room for content is the place the body layout
+  keeps for it; colours come from the theme part (`decktheme`). A template of another size is laid out 7.5 inches high and
+  scaled when written (`Template.zoom`, `finish(slide)`). The setting is
+  `config['slides']['template']` (validated in `config.py`; passed to
+  `ToolExecutor`); `engine` adds `TEMPLATE_POLICY` to the guidance when
+  it is set.
+- **Pictures** (`workbench/pictures.py`). `prepare(data)` decodes with
+  Pillow restricted to the one format the first bytes name, applies the
+  orientation, rebuilds the image from its raw pixels (so nothing but
+  pixels is written out), and saves PNG or JPEG. `harness._picture_file`
+  is the only reader: suffix first, then `PathHarness.read_bytes` with
+  the size cap. `Deck.stored(raw)` replaces paths by `kept:<sha1>`
+  before the description is kept; `Deck.picture('kept:…')` finds the
+  image part in the package again. `slideview` draws pictures with
+  their crop (`a:srcRect`).
+- **Arrange and polish** (`drawing.py`). `sheet(items, colors, width,
+  height, top, pictures, arrange)` returns `{prims, adjusted, to_fix,
+  to_polish}`; `arrange_boxes` works on boxes by id and returns the ids
+  that changed size, `_arrange` moves the prims (a group, a free form
+  and a line move as one) and fits text again; connectors are resolved
+  afterwards. `polish(prims, canvas)` and `slides.finish_notes(items)`
+  give `to_polish`.
+- **Previews.** `Engine._saved_file(run_id, name, suffixes)` is the one
+  lookup for every preview: a file name among the files the run saved,
+  for a live run or an archived one. `workbench/filepreview.py` turns
+  bytes into plain data (`document`, `sheets`, `table`, `text`,
+  `picture`) or, for a web page, into one self-contained HTML text
+  (`app(data, sibling)`; only files the same run saved are inlined).
+  `server.py` answers `/api/runs/{id}/app-preview` with a
+  `SandboxedPage`, which the header middleware gives the policy of
+  `filepreview.app_policy(scripts)` in place of the application's own;
+  the route refuses any request that is not a same-origin iframe load.
+  The page (`static/app.js`, `renderFilePreview`) builds everything
+  else with `textContent`; the frame's `sandbox` attribute repeats what
+  the header says.
+- **Icons** (`workbench/icons.py`): SVG fragments on a 24 x 24 grid,
+  drawn through the same `drawing.svg` path as a model's own SVG, so an
+  icon is a group of shapes with no new writer code.

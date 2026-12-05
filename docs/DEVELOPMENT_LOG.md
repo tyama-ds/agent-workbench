@@ -4,6 +4,78 @@ Historical PR handoff evidence, source/run/artifact links and exact snapshot pro
 are available in the [verification evidence index](evidence/README.md). The current PR
 overview keeps only the latest head’s checks; archived claims retain their original scope.
 
+## 0.1.1.dev107 — Slides: changing a part, diagrams, a company template, pictures, alignment, previews, icons (2026-12-05)
+
+Request: seven proposals for the slide work, all to be done, in the
+recommended order.
+
+1. **Changing a part of a deck.** `pptx_edit` takes new operations
+   beside the text edit: replace or change one slide, insert, delete and
+   move slides, set or delete one shape of a canvas slide, add shapes.
+   A deck written by `pptx_write` keeps what each slide was written from
+   (a custom XML part) and a print of what the slide shows; a slide is
+   drawn again from its description only while the print matches, so a
+   slide changed in PowerPoint is changed as it stands and never
+   overwritten from a stale description. `pptx_read` lists the slides
+   that still have a description (`spec_slides`) and returns one with
+   `spec: n`. `workbench/deckedit.py`.
+2. **Diagrams from their content alone**: `tree` (an organisation
+   chart), `timeline`, `matrix` (2 x 2 with items placed by two values),
+   `cycle`, `pyramid`, `funnel`, `gantt`, `steps`. The model names what
+   the diagram says; the places are worked out by the application, and
+   what is drawn are ordinary shapes.
+3. **A company template.** `pptx_write` with `template` (a `.pptx` or
+   `.potx`) takes slide masters, logo, colours, fonts, footer and page
+   numbers from that file; titles and lists go into its placeholders,
+   the other parts are drawn inside its content area in the colours of
+   its theme. The setting `slides.template` (a panel of its own in the
+   settings) names one template for every deck. A file named by a model
+   is read under the folder rules with the package checks; `.potm` and
+   `.pptm` are refused. Only the fact that a template was used is stored
+   in the written file, not its path.
+4. **Pictures.** An `image` layout and an `image` shape put a PNG or
+   JPEG from the folders an agent may read onto a slide (`contain` or
+   `cover`). The picture is decoded and written anew: only pixels reach
+   the deck (camera notes, comments, text entries and appended bytes
+   stay behind), a photo is turned upright, a very large picture is made
+   smaller. Limits: 20 MB and 40 million pixels a file, 40 pictures a
+   deck. The file names a picture by its hash, never by its path.
+   `workbench/pictures.py`.
+5. **Alignment and a look over the finished deck.** `arrange` (on a
+   canvas slide and as a `pptx_edit` operation) aligns shapes, spaces
+   them evenly and gives them one size, by their ids. The results of
+   `pptx_write` and `pptx_edit` get `to_polish`: shapes almost in line
+   or almost of one size, uneven gaps, small text, many text sizes, a
+   shape at the edge, a blurred picture, a long list, slides with one
+   title, a long deck without cover or sections. `to_fix` stays the list
+   of what is wrong.
+6. **Previews.** The slide preview shows every slide as a small picture
+   to pick from. A saved `.docx`, `.xlsx`, text or code file, `.csv` /
+   `.tsv` and `.png` / `.jpg` open in a preview dialog built from plain
+   data. A saved web page (`.html`) is shown in a frame that is shut off
+   from the application: an origin of its own, no cookie, nothing
+   fetched, no forms, no windows; its scripts run only when the person
+   ticks the box for that preview. Read-only agents (reviewers) may now
+   use `pptx_view`. `workbench/filepreview.py`.
+7. **Icons.** An `icon` shape draws one of 61 line icons that are part
+   of the application, as shapes in the colour asked for. Nothing is
+   fetched and no picture is stored. `workbench/icons.py`.
+
+- New tests: `tests/test_slide_edit.py`, `test_slide_diagrams.py`,
+  `test_slide_template.py`, `test_slide_pictures.py`,
+  `test_slide_arrange.py`, `test_file_preview.py`, `test_slide_icons.py`.
+- Checked here: written decks converted with LibreOffice and compared
+  with the application's own picture (canvas, diagrams, template decks,
+  pictures with crop, icons); the preview dialogs and the shut-off frame
+  in Chromium (scripts blocked when off and running when ticked, no
+  request to the application or the web from the frame, no cookie or
+  storage, no navigation of the page around it, no pop-up, no form).
+- Not verified: everything in PowerPoint itself on Windows (free forms
+  of icons and diagrams, a real company template, cropped pictures, the
+  custom XML part surviving a save in PowerPoint), text widths with
+  Windows fonts, a model with vision using `pptx_view`, and weaker
+  models choosing the new forms of `pptx_edit`.
+
 ## 0.1.1.dev106 — Shapes placed freely on a slide, drawings, and a picture of the slide (2026-12-04)
 
 Request: place shapes finely on a slide, up to drawing a picture with
