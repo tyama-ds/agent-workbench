@@ -8,6 +8,7 @@ no model can play another participant's move or invent the record.
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import re
 import unicodedata
@@ -126,6 +127,8 @@ class TurnWorkMixin:
                 or args.get('shape') not in {'turns', 'parallel', 'sequence'} or len(run['pm_agent_ids']) != 1
                 or not self._plan_applies(run, agent)):
             return
+        if agent.plan is not None and (self._owned_workers(run, agent) or run.get('_turns') is not None):
+            return  # _plan_work rejects a committed plan before any new capacity is needed.
         named = people_named(run['task'], turns=args['shape'] == 'turns')
         existing = sum(self.agents[ident].parent_id is not None for ident in run['agent_ids'])
         if not named or existing + named > MAX_PARTICIPANTS:
@@ -276,7 +279,12 @@ class TurnWorkMixin:
             return tools
         plan = agent.plan
         if plan is None:
-            return [PLAN_TOOL, *[tool for tool in tools if tool['name'] in PRE_PLAN_TOOLS]]
+            definition = PLAN_TOOL
+            if self._plan_staffs(run, agent):
+                definition = copy.deepcopy(PLAN_TOOL)
+                definition['parameters']['properties']['shape']['enum'].remove('solo')
+                definition['description'] = definition['description'].replace('solo (you do it yourself), ', '')
+            return [definition, *[tool for tool in tools if tool['name'] in PRE_PLAN_TOOLS]]
         if plan['shape'] == 'turns':
             return [*[tool for tool in tools if tool['name'] in TURNS_PM_TOOLS], EXPORT_TOOL]
         if plan['shape'] == 'solo':
@@ -316,6 +324,10 @@ class TurnWorkMixin:
         if not self._plan_applies(run, agent):
             return ''
         if agent.plan is None:
+            if self._plan_staffs(run, agent):
+                return PLAN_FIRST_POLICY.replace('solo: you can finish it yourself; no workers. ', '') + (
+                    'For parallel or sequence submit assignments with key, role, goal, deliverable, acceptance. '
+                    'Use assignment keys for depends_on. Do not call spawn_worker in the planning response.\n')
             return PLAN_FIRST_POLICY
         if agent.plan['shape'] in {'parallel', 'sequence'}:
             return self._coordinator_policy(run, agent)

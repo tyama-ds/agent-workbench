@@ -1132,6 +1132,9 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                 raise AdmissionError('adaptive_incompatible', '自動編成はPM1人・通常の階層/依存作業だけで使用できます。', field='adaptive_team')
             if count < 2:
                 raise AdmissionError('adaptive_capacity', '自動編成には作者1人と独立reviewer1人以上の共有枠が必要です。', field='max_workers')
+        if (type(self).plan_required and not payload.get('adaptive_team') and orchestration['delegation_level'] == 2
+                and count == 1 and len(pms) == 1 and orchestration['workers_per_pm'] == 1):
+            raise AdmissionError('delegation_capacity', '委任必須の計画には作業者の上限を2人以上にしてください。', field='max_workers')
         if not payload.get('adaptive_team') and orchestration['delegation_level'] == 2 and count < len(pms) * orchestration['workers_per_pm']:
             raise AdmissionError('delegation_capacity', '委任必須では PM人数 × PMごとのworker人数以上の最大worker数が必要です。', field='max_workers')
         if config['copilot_agent']['enabled'] and COPILOT_PROFILE_ID in {*pms, *workers}:
@@ -1300,6 +1303,19 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         # secret rotation/history state are never mutated by a reader thread.
         return self._redact_tree(value) if redact else value
 
+    def _effective_orchestration(self, payload, task, config, pms, workers, count):
+        orchestration = self._orchestration(config, payload)
+        # Explicit local delegation: a direct two-person instruction on a single local endpoint.
+        # Use the existing required path (including report checks), never add a destination.
+        if (type(self).plan_required and orchestration['delegation_level'] == 1
+                and not payload.get('adaptive_team') and 'ordered_reference' not in payload
+                and count == 2 and len(pms) == 1 and workers == pms
+                and any(p['id'] == pms[0] and p['kind'] == 'local' and not p.get('_copilot_agent')
+                        for p in config['providers'])
+                and re.match(r'^\s*[2２二]人で分担して(?:[、。:：\s]|調査)', task)):
+            orchestration = dict(orchestration, delegation_level=2, workers_per_pm=2)
+        return orchestration
+
     def preflight(self, payload):
         from .readiness import summarize
         try:
@@ -1308,7 +1324,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
             return self._redact_tree({'ok': True, 'can_start': False, 'blockers': [{'code': getattr(exc, 'code', 'admission_failed'),
                 'field': getattr(exc, 'field', ''), 'profile_id': getattr(exc, 'profile_id', ''),
                 'message': self.redact(str(exc))}], 'warnings': [], 'inference_tested': False, 'tools_tested': False})
-        return self._redact_tree(summarize(prepared, orchestration=self._orchestration(prepared[1], payload),
+        return self._redact_tree(summarize(prepared, orchestration=self._effective_orchestration(payload, *prepared[:5]),
             adaptive_team=payload.get('adaptive_team', False)))
 
     async def start_run(self, payload):
@@ -1339,7 +1355,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         # No URLs, proxies, key references, policy or file scopes enter this map.
         configured_profiles = {p['id']: self._redact_tree({key: p.get(key, '') for key in ('id', 'label', 'kind', 'model')})
                                for p in config['providers'] if p['id'] in {*pms, *workers}}
-        orchestration = self._orchestration(config, payload)
+        orchestration = self._effective_orchestration(payload, task, config, pms, workers, count)
         run = {'id': run_id, 'task': task, 'pm_profile': pms[0], 'pm_profiles': pms,
                'pm_agent_ids': [], 'worker_profiles': list(dict.fromkeys(workers)),
                **orchestration,
@@ -2371,6 +2387,9 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         plan_policy = self._plan_policy(run, agent)
         if agent.plan and agent.plan['shape'] in {'turns', 'solo'} and self._plan_applies(run, agent):
             delegation_policy = ''  # The parallel-worker guidance does not apply to this plan.
+        if self._plan_staffs(run, agent):
+            delegation_policy = ('\nThe application creates the workers from the accepted plan. '
+                                 'Do not duplicate them. Verify reports before finishing.\n')
         delegation_policy += plan_policy
         recovery_policy = RECOVERY_POLICY if not self._ordered_for(run, agent) and any(
             child.status == 'error' and child.stop_reason == 'provider_output_limit'
