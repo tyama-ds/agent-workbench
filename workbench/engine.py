@@ -119,6 +119,21 @@ REPEAT_NOTICE_AT, REPEAT_HALT_AT = 3, 5
 REPEAT_EXEMPT_TOOLS = frozenset({'wait_for_workers', 'wait_for_message', 'list_team', 'read_work_board'})
 REPEAT_NOTICE = ('This exact call (same tool, arguments and result) has now run {count} times in a row. '
                  'Do not repeat it: use the result you have, change the approach, or report what blocks you.')
+def _copilot_cycle(history, key):
+    # Keep only bounded fingerprints, never entire file contents. Single-call
+    # repeats remain covered by the original guard for every provider.
+    history.append(hashlib.sha256(json.dumps(key, ensure_ascii=True).encode()).digest())
+    del history[:-8 * REPEAT_HALT_AT]
+    for width in range(2, 9):
+        block = history[-width:]
+        if len(history) < width * REPEAT_NOTICE_AT or len(set(block)) == 1:
+            continue
+        for count in range(REPEAT_HALT_AT, REPEAT_NOTICE_AT - 1, -1):
+            if history[-width * count:] == block * count:
+                return width, count
+    return 0, 0
+
+
 BUDGET_NOTICE_RATIO = 0.8
 BUDGET_NOTICE = ('About {percent}% of the shared {what} budget is used. Prioritize finishing: integrate verified '
                  'results and report; avoid new broad exploration.')
@@ -2705,6 +2720,8 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                 plan_nudges = 0
                 invalid_batches = 0
                 repeat_key, repeat_count = None, 0
+                cycle_history = []
+                confirmed_writes = set()
                 turn_tool_calls = 0
                 turn_revision = agent.result_revision
                 agent._turn_revision = turn_revision
@@ -2941,6 +2958,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                     exhausted = None
                     unexpected_error = None
                     repeat_halt = False
+                    cycle_width = 0
                     for call in reply.tool_calls:
                         review_evidence = None
                         if agent.closing:
@@ -2978,7 +2996,21 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                                     raise ValueError(call['error'])
                                 if not isinstance(args, dict):
                                     raise ValueError('ツール引数は JSON object が必要です')
-                                result = await self.execute_tool(run, agent, name, args)
+                                write_key = None
+                                if profile.get('_copilot_agent') is True and name in WRITE_TOOLS:
+                                    # Call IDs change on every model response. Scope the guard to
+                                    # this agent turn, and retain no paths or document contents.
+                                    data = json.dumps([name, args], sort_keys=True, separators=(',', ':'))
+                                    write_key = hashlib.sha256(data.encode()).digest()
+                                if write_key in confirmed_writes:
+                                    result = {'ok': False, 'code': 'duplicate_write', 'executed': False,
+                                              'error': 'Not executed: identical write already confirmed this turn. '
+                                                       'Check the current file before deciding what remains.'}
+                                else:
+                                    receipts_before = agent.output_receipt_count
+                                    result = await self.execute_tool(run, agent, name, args)
+                                    if write_key is not None and agent.output_receipt_count > receipts_before:
+                                        confirmed_writes.add(write_key)
                             except (DependencyBlocked, UnitChanged) as exc:
                                 result = {'ok': False, 'error': str(exc), 'dependency_blocked': exc.code}
                                 stop = True
@@ -3008,6 +3040,15 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                                     result = {**result, 'repeat_notice': REPEAT_NOTICE.format(count=repeat_count)}
                                 if repeat_count >= REPEAT_HALT_AT:
                                     repeat_halt = stop = True
+                                if profile.get('_copilot_agent') is True and not repeat_halt:
+                                    width, cycles = _copilot_cycle(cycle_history, key)
+                                    if cycles:
+                                        result = {**result, 'repeat_notice': (
+                                            f'The last {width} operations have repeated {cycles} times with identical '
+                                            'arguments and results. Use these results now, change approach or report a blocker.')}
+                                    if cycles >= REPEAT_HALT_AT:
+                                        cycle_width = width
+                                        repeat_halt = stop = True
                             budget_notice = self._budget_notice(run, agent)
                             if budget_notice:
                                 result = {**result, 'budget_notice': budget_notice}
@@ -3082,6 +3123,9 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                             summary = args.get('summary', summary)
                     if exhausted:
                         raise exhausted
+                    if cycle_width:
+                        raise ValueError(f'{cycle_width}操作の同じ組み合わせ（引数・結果とも同一）が{REPEAT_HALT_AT}周したため、'
+                                         'このターンを停止しました。指示を見直してから再開してください')
                     if repeat_halt:
                         raise ValueError(f'同じツール呼び出し（同じ引数・同じ結果）が{REPEAT_HALT_AT}回続いたため、このターンを停止しました。'
                                          '指示を見直してから、メッセージで再開してください')

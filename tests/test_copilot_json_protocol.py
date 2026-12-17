@@ -497,6 +497,78 @@ async def engine_with_http(tmp_path, base):
     return engine, run, engine.agents[run['pm_agent_ids'][0]], work
 
 
+@pytest.mark.parametrize('changing', [False, True])
+async def test_copilot_read_cycle(tmp_path, changing):
+    seen = []
+
+    async def handler(request):
+        seen.append(await request.json())
+        if len(seen) > 10:
+            return web.json_response(response(final()))
+        path = 'a.txt' if len(seen) % 2 else 'b.txt'
+        if changing:
+            (work / path).write_text(str(len(seen)), encoding='utf-8')
+        return web.json_response(response(requests(('read_text', {'path': path}))))
+
+    async with fake_server(handler) as base:
+        engine, run, pm, work = await engine_with_http(tmp_path, base)
+        try:
+            for name in ('a.txt', 'b.txt'):
+                (work / name).write_text(name, encoding='utf-8')
+            await engine._agent_loop(pm)
+            assert run['tool_calls'] == 10
+            assert len(seen) == (11 if changing else 10)
+            assert (pm.status == 'error') == (not changing)
+            assert ('repeat_notice' in str(seen[6])) == (not changing)
+            groups(pm.conversation)
+        finally:
+            await engine.close()
+
+
+@pytest.mark.parametrize('case', ['repeat', 'batch', 'changed', 'retry'])
+async def test_copilot_write_guard(tmp_path, case):
+    writes, seen = [], []
+    args = {'path': 'out.txt', 'text': 'first', 'expected_sha256': 'missing'}
+
+    async def handler(request):
+        seen.append(await request.json())
+        if len(seen) == 1:
+            answer = requests(*[('write_text', args)] * (2 if case == 'batch' else 1))
+        elif len(seen) == 2 and case != 'batch':
+            other = dict(reversed(list(args.items())))
+            if case == 'changed':
+                import hashlib
+                other.update(text='second', expected_sha256=hashlib.sha256(b'first').hexdigest())
+            answer = requests(('write_text', other))
+        else:
+            answer = final('done')
+        return web.json_response(response(answer))
+
+    async with fake_server(handler) as base:
+        engine, run, pm, work = await engine_with_http(tmp_path, base)
+        dispatch = engine.execute_tool
+
+        async def traced(run, agent, name, args):
+            if name == 'write_text':
+                writes.append(name)
+                if case == 'retry' and len(writes) == 1:
+                    raise OSError('temporary failure')
+            return await dispatch(run, agent, name, args)
+
+        engine.execute_tool = traced
+        try:
+            await engine._agent_loop(pm)
+            blocked = case in ('repeat', 'batch')
+            assert len(writes) == (1 if blocked else 2)
+            assert pm.status == 'done'
+            assert (work / 'out.txt').read_text() == ('second' if case == 'changed' else 'first')
+            assert ('duplicate_write' in str(seen[-1])) == blocked
+            assert pm.output_receipt_count == (2 if case == 'changed' else 1)
+            groups(pm.conversation)
+        finally:
+            await engine.close()
+
+
 async def test_engine_rejects_whole_malformed_batch_before_first_valid_file_mutation(tmp_path):
     seen = []
 
