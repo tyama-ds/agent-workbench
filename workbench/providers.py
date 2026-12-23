@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import copy
 import email.utils
+import hashlib
 import ipaddress
 import json
 import random
@@ -562,6 +563,7 @@ def _request_headers(kind: str, profile: dict, conversation_id: str | None) -> d
         # text and the conversation as they are, returns the answer as written, and takes this
         # application's own record of the last answer as the continuation of the same chat.
         headers["X-Bridge-Format"] = "own"
+        headers["X-Bridge-Diagnostics"] = "1"
     key = profile.get("api_key", "")
     if not isinstance(key, str) or any(ord(c) < 32 or ord(c) == 127 for c in key):
         raise ProviderError("Invalid API key value")
@@ -664,6 +666,33 @@ def _append_live_note(kind: str, payload: dict, note: str) -> None:
 
 def _copilot_bridge(profile: dict) -> bool:
     return profile.get('id') == 'copilot-agent' and profile.get('_copilot_agent') is True
+
+
+def _check_bridge_reply(trace, content):
+    """Compare the same decoded string at each hop, before interpreting any tools."""
+    if trace is None:  # Older bridges do not return diagnostics.
+        return ''
+
+    def digest(field):
+        record = trace.get(field) if isinstance(trace, dict) else None
+        value = record.get('sha256') if isinstance(record, dict) else None
+        if not isinstance(value, str) or not re.fullmatch('[0-9a-f]{64}', value):
+            raise ProviderError('Bridge の回答診断が不正です。この応答の操作は実行していません。')
+        return value
+
+    sent = digest('response')
+    if digest('read') != sent:
+        raise ProviderError('Bridge の読み取り時と返却時で回答が異なります。この応答の操作は実行していません。')
+    try:
+        received = hashlib.sha256(content.encode('utf-8')).hexdigest() if isinstance(content, str) else None
+    except UnicodeEncodeError:
+        received = None
+    if sent != received:
+        raise ProviderError('Bridge の返却時と AWB の受信時で回答が異なります。この応答の操作は実行していません。')
+    note = ' Bridge 読み取り時から AWB 受信時まで回答は一致しました。'
+    if 'dom' in trace and 'clipboard' in trace and digest('dom') != digest('clipboard'):
+        note += '画面とコピーの内容には差があります。'
+    return note
 
 
 def _larger_output_limit(maximum: int, profile: dict) -> int | None:
@@ -1150,7 +1179,14 @@ class ProviderClient:
                         if (native_calls is not None and (not isinstance(native_calls, list) or native_calls)
                                 or source_message.get('function_call') is not None):
                             raise ProviderError('Copilot JSON mode cannot accept native tool calls; no tools were executed')
-                    return copilot_json_reply(reply, definitions, finish_reason=response['choices'][0].get('finish_reason'))
+                    note = _check_bridge_reply(response.get('bridge_diagnostics'),
+                                               source_message.get('content') if isinstance(source_message, dict) else None)
+                    try:
+                        return copilot_json_reply(reply, definitions, finish_reason=choices[0].get('finish_reason'))
+                    except ProviderError as exc:
+                        if note and getattr(exc, 'copilot_reason', ''):
+                            exc.args = (str(exc) + note,)
+                        raise
                 return reply
             except ProviderTimeoutError as exc:
                 # Only a streamed request is replayed: closing it cancelled the

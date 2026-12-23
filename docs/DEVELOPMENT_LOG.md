@@ -4,6 +4,17 @@ Historical PR handoff evidence, source/run/artifact links and exact snapshot pro
 are available in the [verification evidence index](evidence/README.md). The current PR
 overview keeps only the latest head’s checks; archived claims retain their original scope.
 
+## 0.1.1.dev107 — Copilot JSON requests and Windows paths (2026-12-23)
+
+An invalid Windows escape in one operation rejected an entire batch, including
+an otherwise valid web search. Explain the JSON position or disallowed operation
+and reject control characters in paths. A rejected request with a string error
+can prompt up to two budgeted corrections in the same chat. Never run the
+diagnostic copy or repeat a submission after an ambiguous HTTP failure.
+
+With copilot-bridge 0.1.8, compare reply digests and retain all operation results
+after a correction. See [the protocol](COPILOT_PROTOCOL.md) for the limits.
+
 ## 0.1.1.dev106 — Shapes placed freely on a slide, drawings, and a picture of the slide (2026-12-04)
 
 Request: place shapes finely on a slide, up to drawing a picture with
