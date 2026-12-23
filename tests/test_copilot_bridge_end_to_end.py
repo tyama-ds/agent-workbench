@@ -11,6 +11,7 @@ tests cover both mechanisms there.
 """
 import asyncio
 import json
+import os
 import sys
 import threading
 from pathlib import Path
@@ -22,8 +23,11 @@ from test_copilot_agent_config_engine import FakeBridge
 from test_engine import configured
 
 ROOT = Path(__file__).resolve().parents[1]
-BRIDGE = next((path for path in (ROOT.parent / 'copilot-bridge', ROOT.parent / 'for_eigyo' / 'copilot-bridge',
-                                 ROOT.parent / 'for-eigyo' / 'copilot-bridge')
+EXPLICIT_BRIDGE = os.environ.get('AWB_TEST_COPILOT_BRIDGE')
+CANDIDATES = [Path(EXPLICIT_BRIDGE)] if EXPLICIT_BRIDGE else [
+    ROOT.parent / 'copilot-bridge', ROOT.parent / 'for_eigyo' / 'copilot-bridge',
+    ROOT.parent / 'for-eigyo' / 'copilot-bridge']
+BRIDGE = next((path for path in CANDIDATES
                if (path / 'server.py').is_file() and (path / 'bridge' / 'instdiff.py').is_file()), None)
 pytestmark = pytest.mark.skipif(BRIDGE is None, reason='copilot-bridge 0.1.2 or later is not beside this repository')
 

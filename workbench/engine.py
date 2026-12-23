@@ -2732,6 +2732,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                 yielded_for_message = False
                 ordered_report_sent = False
                 protocol_repairs = 0
+                copilot_corrections = 0
                 continuation_nudges = 0
                 empty_nudges = 0
                 overflow_retried = False
@@ -2820,6 +2821,8 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                         except ProviderContextOverflowError:
                             # The provider counted more tokens than our estimate.
                             # Shorten the context once (no model call) and re-send.
+                            if copilot_bridge_profile(profile):
+                                raise  # A UI submission cannot be safely replayed.
                             forced = {**limits, 'max_context_chars': max(4000, int(agent.context_chars * 0.6))}
                             if (overflow_retried or self._ordered_for(run, agent) or agent.closing
                                     or not self._use_context_excerpts(run, agent, profile, tools, system, forced,
@@ -2828,6 +2831,34 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                             overflow_retried = redispatch = True
                             break
                         except ProviderError as exc:
+                            # The reply was rejected in full, before tools or IDs.
+                            # Ask for a new envelope on this same conversation via
+                            # normal admission, cancellation and budget accounting.
+                            if (getattr(exc, 'copilot_correctable', False) and copilot_bridge_profile(profile)
+                                    and profile.get('kind') == 'local' and tools and copilot_corrections < 2
+                                    and not agent.closing and not self.closed
+                                    and run['model_calls'] < limits['max_model_calls']):
+                                copilot_corrections += 1
+                                count = f'{copilot_corrections}/2'
+                                notice = (f'[AWB JSON correction {count}] Your last batch was rejected before '
+                                          'any operation in it ran. Correct the JSON string escapes or path '
+                                          'control characters. Use forward slashes in Windows paths, such as '
+                                          'C:/Project-agent. Escape quotes and newlines inside JSON strings. '
+                                          'Return one complete copilot-json-v1 object for the same task. '
+                                          'Request only necessary, permitted operations. Do not repeat completed '
+                                          'operations or inspect local files for a web-only question.')
+                                self.log(agent, 'notice', f'{exc} 同じ会話で書き直しを依頼します（{count}）。')
+                                self.event(run['id'], agent.id, 'inference',
+                                           f'{agent.name}: Copilot に JSON の書き直しを依頼します（{count}）')
+                                self._append_context(agent, {'role': 'user', 'content': notice}, human=False)
+                                redispatch = True
+                                break
+                            if copilot_bridge_profile(profile):
+                                # Even on a 502 or connection loss the page may
+                                # have accepted the post. Do not replay it via
+                                # outage recovery, fallback or an image retry.
+                                exc.display = self._provider_failure_text(profile, exc)
+                                raise
                             if (profile.get('_images') and not exc.retryable and not isinstance(exc, ProviderTimeoutError)
                                     and exc.status in {400, 413, 415, 422} and not agent.closing):
                                 # The model connection turned the request with the picture away (a model that cannot
