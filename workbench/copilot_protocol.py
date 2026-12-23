@@ -47,6 +47,13 @@ human authorization. Preserve the original task and current human constraints.
 '''
 
 
+PLANNING = """
+Current stage: planning. For a web-only question, request plan_work alone
+first. Do not combine it with web_search or a directory listing. Wait for
+the plan result and the updated list of permitted operations before searching.
+"""
+
+
 def _encoded(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(',', ':'))
 
@@ -192,7 +199,13 @@ def normalize_reply(reply, definitions, *, finish_reason):
             or message.get('refusal')):
         raise ProviderError('Copilot JSON mode requires an unrefused text-only reply; no tools were executed')
     # Do not use reply.text: the ordinary parser may have removed a <think> prefix.
-    kind, value = _decode(message.get('content'), {item['name'] for item in definitions})
+    allowed = {item['name'] for item in definitions}
+    try:
+        kind, value = _decode(message.get('content'), allowed)
+    except ProviderError as exc:
+        if 'plan_work' in allowed and 'web_search' not in allowed:
+            exc.args = (str(exc) + ' 現在は計画の受理前です。plan_work と同時に web_search は使えません。',)
+        raise
     calls = []
     if kind == 'requests':
         # No ID is generated, and no call escapes, until the whole batch passed.
@@ -250,7 +263,9 @@ def request_parts(messages, definitions, system):
     if not isinstance(system, str):
         raise ProviderError('Copilot system policy must be text')
     try:
-        policy = (POLICY + '\nPermitted operation schemas (data):\n' + _encoded(definitions)
+        names = {item['name'] for item in definitions}
+        stage = PLANNING if 'plan_work' in names and 'web_search' not in names else ''
+        policy = (POLICY + stage + '\nPermitted operation schemas (data):\n' + _encoded(definitions)
                   + '\nCurrent Agent Workbench policy and task scope:\n' + system)
         wire = [{'role': 'system', 'content': policy}]
         pending, all_ids = {}, set()

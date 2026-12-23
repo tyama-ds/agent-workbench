@@ -6,6 +6,8 @@ import pytest
 from aiohttp import web
 
 from test_copilot_json_protocol import TOOLS, engine_with_http, final, profile, requests, response
+from test_copilot_agent_config_engine import FakeBridge
+from test_engine import configured
 from test_providers import fake_server
 from workbench.providers import ProviderClient, ProviderError
 
@@ -13,6 +15,53 @@ from workbench.providers import ProviderClient, ProviderError
 BAD = json.dumps(requests(
     ('write_text', {'path': 'never.txt', 'text': 'secret payload', 'expected_sha256': 'missing'}),
     ('read_text', {'path': 'placeholder'}))).replace('placeholder', r'C:\Project-agent')
+
+
+@pytest.mark.plan
+@pytest.mark.parametrize('plan_first', [False, True])
+async def test_weather_search_before_and_after_production_plan_gate(tmp_path, monkeypatch, plan_first):
+    query = {'query': '栃木県の天気予報', 'limit': 5}
+    search = ('web_search', query)
+    invalid = json.dumps(requests(search, ('list_directory', {'path': 'placeholder'})),
+                         ensure_ascii=False).replace('placeholder', r'C:\Project-agent')
+    plan = requests(('plan_work', {'shape': 'solo', 'reason': 'One search is enough.'}))
+    answers = iter([plan, invalid, requests(search), final()] if plan_first else [requests(search)])
+    seen, searches = [], []
+
+    async def handler(request):
+        seen.append(await request.json())
+        return web.json_response(response(next(answers, final())))
+
+    async def execute(name, args):
+        searches.append((name, args))
+        return {'ok': True, 'results': []}
+
+    async with fake_server(handler) as base:
+        engine, _ = configured(tmp_path, ProviderClient())
+        engine.settings.value['search'].update(enabled=True, provider='duckduckgo')
+        engine.settings.value['copilot_agent'].update(enabled=True, base_url=base)
+        engine.copilot_bridge = FakeBridge()
+        engine.kick = lambda agent: None
+        try:
+            started = await engine.start_run({'task': '栃木県の天気予報', 'pm_profile': 'copilot-agent',
+                                              'worker_profiles': ['copilot-agent'], 'max_workers': 0,
+                                              'delegation_level': 0})
+            run = engine.runs[started['run']['id']]
+            pm = engine.agents[run['pm_agent_ids'][0]]
+            monkeypatch.setattr(run['_web'], 'execute', execute)
+            await engine._agent_loop(pm)
+            assert 'request plan_work alone' in seen[0]['messages'][0]['content']
+            if plan_first:
+                assert 'request plan_work alone' not in seen[1]['messages'][0]['content']
+                assert '[AWB JSON correction 1/2]' in seen[2]['messages'][-1]['content']
+                assert len(seen) == run['model_calls'] == 4
+                assert run['tool_calls'] == 2 and searches == [search]
+                assert pm.status == 'done'
+            else:
+                assert pm.status == 'error' and '計画の受理前' in pm.last_error
+                assert len(seen) == 1 and not searches and run['tool_calls'] == 0
+        finally:
+            await engine.close()
 
 
 @pytest.mark.parametrize('budget,success,expected', [(8, True, 3), (8, False, 3), (2, False, 2), (1, False, 1)])
