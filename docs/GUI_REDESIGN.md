@@ -29,7 +29,13 @@
 
 視覚的な参照元: [ORRERY](https://github.com/gyroid-eth/orrery)、[cockpit overview](https://github.com/gyroid-eth/orrery/blob/master/docs/images/cockpit_overview.png)、[design guide](https://github.com/gyroid-eth/orrery/blob/master/docs/DESIGN.md)。
 
-ORRERY の配布物は [PolyForm Perimeter License 1.0.1](https://github.com/gyroid-eth/orrery/blob/master/LICENSE) の条件下にあります。本変更では、画面の構成や視覚的な原則を参考に、Agent Workbench 用の HTML/CSS/JavaScript を独自に記述しています。ORRERY のソース、スタイルシート、肖像画、ピクセルアート、フォントファイル、ブランドロゴは転載していません。丸いアバターは CSS と役割の文字で描画しています。外部 CDN への接続は追加していません。Agent Workbench の MIT ライセンスは変更していません。
+参照した版の条件は [ORRERY のライセンス](https://github.com/gyroid-eth/orrery/blob/80684a4508d2ac5fd2d6e0fbb7627fc0a4288072/LICENSE) を参照してください。本変更では、画面の構成や視覚的な原則を参考に、Agent Workbench 用の HTML/CSS/JavaScript を独自に記述しています。ORRERY のソース、スタイルシート、肖像画、ピクセルアート、フォントファイル、ブランドロゴは転載していません。丸いアバターは CSS と役割の文字で描画しています。外部 CDN への接続は追加していません。Agent Workbench の MIT ライセンスは変更していません。
+
+## ワーカー選択と拡大表示
+
+[ORRERY の人物選択画面（80684a4）](https://github.com/gyroid-eth/orrery/blob/80684a4508d2ac5fd2d6e0fbb7627fc0a4288072/bridge/cockpit.html#L16840-L16963) の検索、キーボードでの移動、おまかせに戻す操作を参考にしました。AWB の編集画面は既存の26人の画像と描画処理を使い、割り当て順、選んだ人物のプロフィール、口調をひとつの画面で編集できます。外部の実行ファイル、画像、フォント、スクリプト、追加のランタイムは使用しません。
+
+編集中の内容は保存するまで反映されません。保存した設定は次の作業で使い、開始済みの作業とその履歴は独立して表示します。アニメ画像は許可があるときだけ表示します。表示名・プロフィールはテキストとして表示し、話し方にはサーバーで定義した選択肢だけを使います。
 
 ## 検証 (2026-10-04)
 

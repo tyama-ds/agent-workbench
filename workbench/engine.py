@@ -431,11 +431,14 @@ class Agent:
     approval: dict | None = None  # A tool call waiting for the human's decision.
     plan: dict | None = None  # The PM's accepted work plan (phase 8).
     turn_player: bool = False  # A participant the application created for turn-taking work.
+    face_id: str = ''  # Fixed for this run when worker faces were selected.
 
     def public(self, *, message_eligibility=None, status_reason=None, include_detail=True, configured_profile=None,
                 redact_activity=lambda value: value, coordination=None, worker_dependencies=None, hierarchy=None):
         value = {k: getattr(self, k) for k in ('id', 'run_id', 'name', 'role', 'profile_id', 'parent_id',
                                               'status', 'question', 'last_error', 'stop_reason', 'turns', 'assignment')}
+        if self.face_id:
+            value['face_id'] = self.face_id
         if coordination is not None:
             value['coordination'] = copy.deepcopy(coordination)
         if self.kind:
@@ -526,7 +529,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         self.history = HistoryStore(settings.directory)
         self.checkpoints = CheckpointStore(settings.directory)
         self.memo = MemoStore(settings.directory)
-        self.preferences = Preferences(settings.directory)  # how the human likes the screen to look
+        self.preferences = Preferences(settings.directory, redact=self.redact)
         self.layout = ScreenLayout(settings.directory)       # which parts of the screen are fixed, free or put away
         self._copilot_closing = set()                        # requests to the bridge to delete a finished work's chats
         # Search results kept for a few hours across runs, and this PC's hourly search count.
@@ -548,6 +551,16 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         self._archives = {}
         self._history_initialize()
 
+    def _scrub_saved_display(self, redact):
+        # Check ownership and sanitize history before accepting a new key.
+        # Use the same prospective mask directly, without re-entering self.redact.
+        self.history.scrub(redact)
+        try:
+            self.preferences.scrub(redact)
+        except OSError:
+            self.history.error = 'ワーカーの表示名とプロフィールの秘密情報をマスクして保存できませんでした。'
+            raise HistoryError(self.history.error) from None
+
     def _history_initialize(self):
         self._redaction.remember(self._secret_values())
         try:
@@ -557,7 +570,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
             return
         try:
             if self.history._available:
-                self.history.scrub(self._redaction.redact)
+                self._scrub_saved_display(self._redaction.redact)
             self._archives = self.history.summaries(self._redaction.redact)
             self._history_mask_count = self._redaction.value_count
         except HistoryError:
@@ -575,7 +588,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         self._history_busy = True
         try:
             if self.history._available:
-                self.history.scrub(self._redaction.redact)
+                self._scrub_saved_display(self._redaction.redact)
             self._archives = {key: value for key, value in self.history.summaries(self._redaction.redact).items()
                               if key not in self.runs}
             self._history_mask_count = self._redaction.value_count
@@ -590,7 +603,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         if prepared is not None:
             prospective = SecretRedactor()
             prospective.commit(prepared)
-            self.history.scrub(prospective.redact)
+            self._scrub_saved_display(prospective.redact)
 
     @contextmanager
     def _mail_history_scope(self, ident):
@@ -631,7 +644,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
             self.credentials.require_usable()
             self._redaction.remember(self._secret_values())
             if self._history_mask_count != self._redaction.value_count:
-                self.history.scrub(self._redaction.redact)
+                self._scrub_saved_display(self._redaction.redact)
                 self._archives = {key: value for key, value in self.history.summaries(self._redaction.redact).items()
                                   if key not in self.runs}
                 self._history_mask_count = self._redaction.value_count
@@ -682,18 +695,32 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
 
     def _with_history(self, result, run_id=None, agent_id=None):
         self._history_new_masks()
-        archive = redact_history_tree(self._archive_projection(run_id, agent_id), self._redaction.redact)
+        saved = self._archive_projection(run_id, agent_id)
+        archive = redact_history_tree(saved, self._redaction.redact)
         for run in result['runs']:
             run.update(archived=False, read_only=False, history_saved_at=self._history_saved.get(run['id']))
         for agent in result['agents']:
             agent.update(archived=False, read_only=False)
         for key in ('runs', 'agents', 'events'):
             result[key].extend(archive[key])
+        # A short credential can also occur in a built-in ID. Restore only
+        # validated catalogue metadata, keeping names and bios masked.
+        for row, run in zip(result['runs'], (*self.runs.values(), *saved['runs'])):
+            self._restore_cast(row, run)
+        faces = [a.face_id for a in self.agents.values()] + [a.get('face_id') for a in saved['agents']]
+        for row, face in zip(result['agents'], faces):
+            if face:
+                row['face_id'] = face
         result['instance_id'] = self.instance_id
         result['memo_proposals'] = self.memo_state()['proposals']
         result['history_storage'] = self._redact_tree(self.history.status(len(self._archives)))
         result['credential_storage'] = self._redact_tree(self.credentials.public())
         return result
+
+    def _restore_cast(self, row, run):
+        if run.get('worker_cast'):
+            row['pm_face'] = run.get('pm_face', '')
+            row['worker_cast'] = personas.visible_cast(run['worker_cast'], self._redaction.redact)
 
     def copilot_status(self):
         config = self.settings.value['copilot_agent']
@@ -716,7 +743,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         public = self.settings.public()
         public['credential_storage'] = self._redact_tree(public['credential_storage'])
         return {**public, 'effective_providers': effective_profiles(self.settings.value),
-                'copilot_agent_status': self.copilot_status(), 'preferences': dict(self.preferences.value),
+                'copilot_agent_status': self.copilot_status(), 'preferences': self.preferences.public(),
                 'layout': {part: dict(row) for part, row in self.layout.value.items()},
                 'instance_id': self.instance_id, 'history_storage': self._redact_tree(self.history.status(len(self._archives)))}
 
@@ -1061,13 +1088,19 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
 
     def _new_agent(self, run, profile, role, parent=None, *, assignment='', _kind='', _emit_event=True):
         ident = 'a-' + secrets.token_hex(8)
+        cast = run.get('worker_cast')
         if parent is None:
             index = sum(self.agents[i].parent_id is None for i in run['agent_ids']) + 1
             name = f'PM {index}' if len(run.get('pm_profiles', [])) > 1 else 'PM'
         else:
-            index = sum(self.agents[i].parent_id is not None for i in run['agent_ids']) + 1
+            index = sum(self.agents[i].parent_id is not None and not (cast and getattr(self.agents[i], '_reviewer', False))
+                        for i in run['agent_ids']) + 1
             name = f'Worker {index} · {role}'
         agent = Agent(ident, run['id'], name, role, profile, parent, assignment=assignment)
+        if cast:
+            slot = index - 1 if parent is not None and _kind != 'reviewer' else None
+            agent.face_id = personas.assigned_face(run['id'], run['pm_face'], cast, slot,
+                                                   (self.agents[i].face_id for i in run['agent_ids']))
         if run.get('adaptive_team'):
             agent.kind = _kind or 'author'
         if _kind == 'independent_reviewer':
@@ -1097,10 +1130,15 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                 '保存済み設定のパスを確認し、現在のPCに合わせて保存してから作業を開始してください。', field='settings')
         if len(self.runs) >= 20:
             raise AdmissionError('engine_unavailable', '実行履歴が1起動20作業の上限に達しました。必要な報告・保存記録を .txt 保存し、すべての作業完了後にサーバーを再起動してください。再起動後も保存済み履歴は閲覧専用で残ります。今回のみ入力した API キーは引き継ぎません。明示的に暗号化保存したキーは同じ Windows ユーザーで引き継ぎます')
-        if not isinstance(payload, dict) or set(payload) - {'task', 'pm_profile', 'pm_profiles', 'worker_profiles', 'max_workers', 'delegation_level', 'workers_per_pm', 'max_delegation_depth', 'ordered_reference', 'adaptive_team', 'approval_mode', 'browser_fetch', 'python', 'review', 'browser_operation', 'screen_view', 'persona', 'human_fetch', 'pm_face'}:
+        if not isinstance(payload, dict) or set(payload) - {'task', 'pm_profile', 'pm_profiles', 'worker_profiles', 'max_workers', 'delegation_level', 'workers_per_pm', 'max_delegation_depth', 'ordered_reference', 'adaptive_team', 'approval_mode', 'browser_fetch', 'python', 'review', 'browser_operation', 'screen_view', 'persona', 'human_fetch', 'pm_face', 'worker_cast'}:
             raise AdmissionError('invalid_payload', '実行設定が不正です')
         if payload.get('pm_face') not in (None, '') and not personas.known(payload['pm_face']):
             raise AdmissionError('invalid_pm_face', 'pm_face は顔のキャラクターの ID です。', field='pm_face')
+        if 'worker_cast' in payload:
+            try:
+                personas.checked_cast(payload['worker_cast'], payload.get('pm_face') or '')
+            except ValueError as exc:
+                raise AdmissionError('invalid_worker_cast', str(exc), field='worker_cast') from None
         if type(payload.get('persona', True)) is not bool:
             raise AdmissionError('invalid_persona', 'persona は真偽値です。', field='persona')
         if type(payload.get('screen_view', False)) is not bool:
@@ -1409,6 +1447,10 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                # application has its own independent reviewer.
                'review': bool(payload.get('review', type(self).review_default)) and not payload.get('adaptive_team', False),
                '_memo': self.redact(self.memo.text)}
+        if count and payload.get('worker_cast'):
+            # Reserve and archive only the slots this run could use.
+            cast = personas.checked_cast(payload['worker_cast'], run['pm_face'])[:count]
+            run['worker_cast'] = personas.visible_cast(cast, self._redaction.redact)
         if payload.get('adaptive_team'):
             run['adaptive_team'] = True
             self._formation_init(run)
@@ -1437,6 +1479,7 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         for lead in leads:
             self.enqueue(lead, task, human=True)
         public_run = self._redact_tree({k: v for k, v in run.items() if not k.startswith('_')} | self._run_diagnostics(run))
+        self._restore_cast(public_run, run)
         if run.get('adaptive_team'):
             public_run.update(id=run['id'], adaptive_team=True, formation=copy.deepcopy(run['formation']),
                 pm_agent_ids=list(run['pm_agent_ids']), agent_ids=list(run['agent_ids']))
@@ -2419,6 +2462,10 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
         # Work with fixed wording keeps it: ordered work, turn-taking, and both kinds of reviewer (their verdicts are parsed).
         if self._ordered_for(run, agent) or getattr(agent, '_reviewer', False) or self._formation_reviewer(run, agent):
             return ''
+        if agent.face_id:
+            # Keep all user-written display text out of prompt construction.
+            personality = next((row['personality'] for row in run['worker_cast'] if row['face'] == agent.face_id), 'default')
+            return personas.policy(run['id'], 0, agent.face_id, personality=personality)
         return personas.policy(run['id'], run['agent_ids'].index(agent.id), run.get('pm_face') or '')
 
     def _contextual_team_tool(self, run, agent, tool):

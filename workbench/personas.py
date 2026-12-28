@@ -5,11 +5,15 @@ The screen gives every agent of a piece of work one of 26 faces
 and dealt in the order its agents joined. This module deals the same
 characters on the server, so that an agent can be told to speak like the
 face the human sees. The order and the names here must be those of the
-screen; a test compares the two.
+screen; a test compares the two. When workers have been picked, their
+faces are reserved and the server sends the effective face of every
+agent to the screen. Free-form names and biographies stay display-only.
 
 The manner of speaking is wording only. It never changes what is true,
 what is written into files, or any fixed format.
 """
+
+import unicodedata
 
 # (id, name as shown, how the character speaks). Same order as FACES in static/app.js.
 CHARACTERS = (
@@ -40,6 +44,59 @@ CHARACTERS = (
     ('bugbot', 'まるいロボ', '幼くやわらかい口調。「できたよー」「これ、みつけたの」のように、短くかわいらしく話す。'),
     ('catbot', 'ねこ耳ロボ', '語尾に「にゃ」を付ける口調。「完了だにゃ」「これは確認が必要にゃ」のように話す。'),
 )
+
+
+MANNERS = {
+    'concise': '要点を先に伝え、短く明快な言葉で話す。',
+    'gentle': 'やさしく穏やかな言葉を選び、丁寧に話す。',
+    'analytical': '論理的で落ち着いた口調で、事実と推測の区別が伝わるように話す。',
+    'curious': '発見に関心を示し、好奇心のある親しみやすい口調で話す。',
+    'energetic': '明るくはきはきした前向きな口調で話す。',
+    'cautious': '慎重で落ち着いた口調で、確かなことと未確認なことを区別して話す。',
+}
+DISPLAY_LIMITS = {'name': 24, 'bio': 160}
+
+
+def checked_cast(value, pm_face=''):
+    """Normalize a user selection. Only catalogue IDs can affect the model."""
+    if not isinstance(value, list) or len(value) > 16:
+        raise ValueError('worker_cast は16人までの配列です。')
+    rows, taken = [], {pm_face}
+    for item in value:
+        if not isinstance(item, dict) or set(item) - {'face', 'name', 'bio', 'personality'}:
+            raise ValueError('worker_cast の項目が不正です。')
+        face, personality = item.get('face'), item.get('personality', 'default')
+        if not known(face) or face in taken:
+            raise ValueError('worker_cast は登録済みの人物をPMや他のワーカーと重ならないように選んでください。')
+        if not isinstance(personality, str) or (personality != 'default' and personality not in MANNERS):
+            raise ValueError('worker_cast の性格を選び直してください。')
+        taken.add(face)
+        row = {'face': face, 'personality': personality}
+        for field, limit in DISPLAY_LIMITS.items():
+            text = item.get(field, '')
+            if field == 'bio' and isinstance(text, str):
+                text = text.replace('\r\n', '\n')
+            if (not isinstance(text, str) or len(text) > limit or any(
+                    unicodedata.category(c) in {'Cc', 'Cf', 'Cs', 'Zl', 'Zp'} and c != '\u200d'
+                    and not (field == 'bio' and c == '\n') for c in text)):
+                raise ValueError(f'worker_cast.{field} は制御文字を含まない{limit}文字以内の文字列を指定してください。')
+            row[field] = text
+        rows.append(row)
+    return rows
+
+
+def visible_cast(rows, redact):
+    """Copy display text with current masks, keeping only validated IDs intact."""
+    result = []
+    marker = redact('[redacted]')
+    for item in rows:
+        row = dict(item)
+        for field, limit in DISPLAY_LIMITS.items():
+            text = redact(item[field]).replace(marker, '[redacted]')
+            # A short key repeated many times can grow past the input limit.
+            row[field] = text if len(text) <= limit else '[redacted]'
+        result.append(row)
+    return result
 
 
 def _seed(text: str) -> int:
@@ -78,9 +135,19 @@ def character(run_id: str, place: int, first: str = '') -> tuple[str, str, str]:
     return CHARACTERS[order(run_id, first)[max(0, place) % len(CHARACTERS)]]
 
 
-def policy(run_id: str, place: int, first: str = '') -> str:
+def assigned_face(run_id, first, cast, worker_index, prior_faces):
+    """Reserve picked faces even for workers who have not yet joined."""
+    if worker_index is not None and worker_index < len(cast):
+        return cast[worker_index]['face']
+    reserved = {row['face'] for row in cast}
+    deck = [CHARACTERS[i][0] for i in order(run_id, first) if CHARACTERS[i][0] not in reserved]
+    return deck[sum(face not in reserved for face in prior_faces) % len(deck)]
+
+
+def policy(run_id: str, place: int, first: str = '', *, personality='default') -> str:
     """What an agent is told about its manner of speaking: wording only, and where it does not apply."""
     _, name, manner = character(run_id, place, first)
+    manner = MANNERS.get(personality, manner)
     return ('\nManner of speaking (wording only): on the screen the human sees you as the character '
             f'"{name}". In what you say to the human and to teammates (replies, messages, questions, the summary of '
             f'finish_work) speak in that character\'s manner when you write Japanese: {manner} '
