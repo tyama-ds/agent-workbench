@@ -26,15 +26,42 @@ def check(source):
 def test_copilot_fields_and_bounds_are_explicit_and_not_credential_controls():
     prefix = APP[:APP.index('const $ =')]
     value = run_javascript(prefix + "console.log(JSON.stringify({fields:FIELD_GROUPS.copilot_agent,defaults:COPILOT_AGENT_DEFAULTS,bounds:NUMBER_BOUNDS.copilot_agent}));")
-    assert {row[0] for row in value['fields']} == {'enabled', 'bridge_directory', 'python_executable', 'base_url', 'model', 'startup_timeout_seconds', 'max_concurrent_requests'}
+    assert {row[0] for row in value['fields']} == {'enabled', 'bridge_directory', 'python_executable', 'base_url',
+                                                   'model', 'startup_timeout_seconds', 'request_timeout_seconds',
+                                                   'max_concurrent_requests'}
     assert value['defaults']['enabled'] is False
     assert value['defaults']['startup_timeout_seconds'] == 600
     assert value['bounds']['startup_timeout_seconds'] == [5, 1200]
+    assert value['defaults']['request_timeout_seconds'] == 900
+    assert value['bounds']['request_timeout_seconds'] == [5, 1800]
     assert value['defaults']['max_concurrent_requests'] == 1
     assert value['bounds']['max_concurrent_requests'] == [1, 16]
     assert 'id="copilotAgentFields"' in HTML
     assert 'id="copilotAgentStatus"' in HTML and 'id="taskCopilotAgentStatus"' in HTML
     assert 'Copilotは外部サービスです' in HTML
+
+
+def test_copilot_response_timeout_defaults_for_older_settings_and_saves_independently():
+    check(r'''
+await boot();
+const old=saved(),localTimeout=ui.config.local.request_timeout_seconds;
+assert(!Object.hasOwn(old.config.copilot_agent,'request_timeout_seconds'));
+assert(validSavedSettings(old,5));
+const field=()=>$('copilotAgentFields').querySelector('[data-key="request_timeout_seconds"]');
+assert.equal(field().type,'number');assert.equal(field().value,'900');
+assert.equal(field().min,'5');assert.equal(field().max,'1800');assert(field().required);
+for(const value of [4,5,45.5,1800,1801,'60',null]){
+  old.config.copilot_agent.request_timeout_seconds=value;
+  assert.equal(validSavedSettings(old,5),[5,45.5,1800].includes(value));
+}
+field().value='1234.5';$('settingsForm').listeners.change({target:field()});
+const pending=submit(),config=requests[0].options.body.config;
+assert.equal(config.copilot_agent.request_timeout_seconds,1234.5);
+assert.equal(config.copilot_agent.startup_timeout_seconds,600);
+assert.equal(config.local.request_timeout_seconds,localTimeout);
+accept();await pending;renderSettings();
+assert.equal(field().value,'1234.5');assert.equal(ui.config.local.request_timeout_seconds,localTimeout);
+''')
 
 
 def test_enabling_mode_saves_only_explicit_configuration_and_keeps_persisted_profiles():
