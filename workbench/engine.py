@@ -2688,8 +2688,13 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
             try:
                 try:
                     async with self._run_deadline(run):
-                        # A summary is separate inference, not an agent-chat continuation.
-                        reply = await complete_observed(agent, self.client, profile, plan.request, [], summary_system, summary_limits, purpose='compaction')
+                        # A distinct ID for each bridge summary lets it recover a delayed
+                        # reply without mixing a summary into the worker's conversation.
+                        summary_options = {}
+                        if profile.get('id') == COPILOT_PROFILE_ID and profile.get('_copilot_agent') is True:
+                            summary_options['conversation_id'] = f'{run["id"]}/{agent.id}/summary-{run["model_calls"]}'
+                        reply = await complete_observed(agent, self.client, profile, plan.request, [], summary_system,
+                                                       summary_limits, purpose='compaction', **summary_options)
                 except ProviderOutputLimitError:
                     # Only this separate tools=[] summarizer may recover from a
                     # typed output-token limit. No partial reply or tool is used.

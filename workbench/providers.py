@@ -1235,7 +1235,10 @@ class ProviderClient:
                 # enclosing run deadline interrupt sleep and the next admission.
                 # Reuse the original payload and headers, including conversation ID.
                 observation_phase('error', error=exc)
-                observation_phase('retry_wait', retry_after_seconds=delay)
+                observation_phase('retry_wait', retry_after_seconds=delay,
+                                  bridge_reason=('provider_timeout' if isinstance(exc, ProviderTimeoutError)
+                                                 else exc.code) if bridge else None,
+                                  same_conversation=bridge and bool(headers.get('X-Conversation-Id')))
                 await asyncio.sleep(delay)
                 attempt += 1
 

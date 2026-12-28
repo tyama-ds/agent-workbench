@@ -118,7 +118,7 @@ Object.assign(ui,{navigationGeneration:0,taskDialogGeneration:0,taskDraftGenerat
 Object.assign(ui,{configRevision:null,configStale:false,settingsReloading:false,credentialGeneration:0,credentialOperations:new Map(),secretSources:{},credentialStorage:null,credentialRecoveryControls:[]});
 Object.assign(ui,{settingsDraftGeneration:0,settingsSaveOperation:null});
 Object.assign(ui,{skillsOperation:null,skillsCatalog:null,skillsGeneration:0});
-Object.assign(ui,{settingsStorage:null,settingsTransferOperation:null,historyStorage:null,instanceId:null,retiredInstances:new Set(),messageOperation:null});
+Object.assign(ui,{settingsStorage:null,settingsTransferOperation:null,historyStorage:null,instanceId:null,retiredInstances:new Set(),messageOperation:null,unconfirmed:new Map()});
 Object.assign(ui,{workBoards:new Map(),boardOwner:null,boardComposingRun:null,boardRedactionRevision:null});
 const WORK_BOARD_DEFAULTS={enabled:false};
 Object.assign(ui,{draftRevisions:new Map(),questionSearch:'',crewSearch:''});
@@ -216,7 +216,7 @@ function acceptServerInstance(response,configuration=false) {
   if(!changed)return false;
   ui.selectionGeneration++;ui.navigationGeneration++;ui.workspaceGeneration++;ui.credentialGeneration++;
   ui.selectedRun=null;ui.selectedAgent=null;ui.loadedDetail=null;ui.loadedEventsRun=null;ui.detailError=false;
-  ui.drafts.clear();ui.draftRevisions.clear();ui.draftQuestions.clear();ui.composerQuestion=null;closeQuestionNotifications();closeApprovalNotifications();ui.conversationViews.clear();ui.outputSelections.clear();
+  ui.unconfirmed.clear();ui.drafts.clear();ui.draftRevisions.clear();ui.draftQuestions.clear();ui.composerQuestion=null;closeQuestionNotifications();closeApprovalNotifications();ui.conversationViews.clear();ui.outputSelections.clear();
   invalidateWorkBoardContent();ui.workBoards.clear();ui.boardOwner=null;ui.boardComposingRun=null;ui.boardRedactionRevision=null;
   stopNetworkMotion();clearNetworkPreview();ui.networkNodes.clear();ui.networkViews.clear();ui.networkGesture=null;ui.networkSuppressClick=null;ui.networkLayoutKey='';ui.networkMailKey='';ui.activitySignature='';ui.runsSignature='';ui.rosterSignature='';
   $('teamMap').classList.remove('is-dragging');
@@ -306,7 +306,7 @@ async function api(path,options={}) {
       failure.code='instance_changed';failure.outcomeUnknown=false;notice(failure.message,true);throw failure;
     }
     if(response.status===401) { ui.authenticated=false;setConnection(false,'認証が必要です');throw new Error('起動時に表示された専用リンクから開き直してください。'); }
-    const failure=new Error(String(data.error||`リクエストに失敗しました（${response.status}）`));failure.outcomeUnknown=response.status>=500;failure.code=data.code;throw failure;
+    const failure=new Error(String(data.error||`リクエストに失敗しました（${response.status}）`));failure.outcomeUnknown=response.status>=500||data.operation_status==='uncertain';failure.code=data.code;throw failure;
   }
   return data;
 }
@@ -888,7 +888,7 @@ function trackTaskDraft(event) {
   // it (0 → blank, 1 → 01), or when the user re-enters the same value.
   if(ui.taskReuseCandidate&&['input','change'].includes(event?.type))clearTaskReuse('入力を変更したため、置き換えを取り消しました。現在の入力は残しています。');
   const key=JSON.stringify(runPayload());
-  if(key!==ui.taskDraftKey){ui.taskDraftKey=key;ui.taskDraftGeneration++;}
+  if(key!==ui.taskDraftKey){ui.taskDraftKey=key;ui.taskDraftGeneration++;ui.unconfirmed.delete(null);}
   reconcileTaskReuse();
   if(ui.taskReuseSource&&$('taskInput').value!==ui.taskReuseSource.text){ui.taskReuseSource=null;$('taskReuseProvenance').hidden=true;}
   showPendingStart();
@@ -932,7 +932,7 @@ function renderTaskOrchestration() {
   const issue=taskOrchestrationIssue(),people=requestedPeopleHint();inlineStatus($('delegationStatus'),issue||(people?people+' ':'')+(adaptive?'PMが難易度と理由を申告し、低1人・中2人・高3人の作業者と独立レビュワー1人を編成します。計画に必要な枠が足りなければ編成できず、自動で人数を減らしません。':level===0?'PM中心では、この委任人数を使用しません。':level===1?'目標人数です。PMが必要に応じて委任し、全体の作業者上限と予算を守ります。':'各PMの委任手順が必須です。成果の品質・成功を保証する設定ではなく、全体の権限・予算も増えません。'),Boolean(issue));
   return issue;
 }
-function syncStartControl() { const issue=renderTaskOrchestration();$('startRun').disabled=Boolean(ui.startingRun||ui.taskReuseCandidate||issue)||!$('pmProfile').value||[...($('additionalPMs')?.querySelectorAll('select')||[])].some(select=>!select.value);syncTaskReuseControl(); }
+function syncStartControl() { renderReceiptButton();const issue=renderTaskOrchestration();$('startRun').disabled=Boolean(ui.startingRun||ui.taskReuseCandidate||issue)||!$('pmProfile').value||[...($('additionalPMs')?.querySelectorAll('select')||[])].some(select=>!select.value);syncTaskReuseControl(); }
 function taskEditorText(text) { return text.replace(/\r\n?/g,'\n'); }
 function taskReuseDraftKey() { return JSON.stringify([runPayload(),$('maxWorkers').value]); }
 function taskReuseIssue(run) {
@@ -2224,7 +2224,7 @@ async function commitWorkerCast() {
   ui.faceStyle=draft.style;$('faceStyleSelect').value=ui.faceStyle||'auto';
   ui.workerCast=Array.isArray(saved.worker_cast)?saved.worker_cast:rows;fillPmFaceChoices();renderCastSummary();
   if(styleChanged)renderRun();
-  dialog.close();schedulePreflight();
+  dialog.close();trackTaskDraft();syncStartControl();schedulePreflight();
 }
 function bindWorkerCast() {
   const dialog=$('workerCastDialog');
@@ -2739,7 +2739,10 @@ function saveAgentDraft(event) {
   const value=$('messageInput').value,previous=ui.drafts.get(ui.selectedAgent),hadInput=typeof previous==='string'&&previous.length>0;
   if(!value.length)ui.draftQuestions.delete(ui.selectedAgent);
   else if(!ui.draftQuestions.has(ui.selectedAgent))ui.draftQuestions.set(ui.selectedAgent,ui.composerQuestion);
-  if(event?.type==='input'||ui.drafts.get(ui.selectedAgent)!==value)ui.draftRevisions.set(ui.selectedAgent,(ui.draftRevisions.get(ui.selectedAgent)||0)+1);
+  if(event?.type==='input'||previous!==value){
+    ui.draftRevisions.set(ui.selectedAgent,(ui.draftRevisions.get(ui.selectedAgent)||0)+1);
+    ui.unconfirmed.delete(ui.selectedAgent);
+  }
   ui.drafts.set(ui.selectedAgent,value);
   if(event?.type==='input'&&hadInput!==(value.length>0))renderMessageInputPresence();
   if(event?.type==='input')renderConversation(getAgent());
@@ -3295,6 +3298,7 @@ function renderConversation(agent) {
   const stopping=['stopping','stopped'].includes(run?.status),eligibility=agent?.message_eligibility;
   const blocked=archived||stopping||eligibility?.allowed!==true;
   const staleDraft=staleQuestionDraft(agent),unknownQuestion=ui.composerQuestion===undefined;
+  if(agent)renderReceiptButton(agent.id);
   $('sendMessage').disabled=!agent||ui.busyMessage||blocked||staleDraft||unknownQuestion;$('messageInput').disabled=!agent||blocked;
   $('messageEligibility').textContent=staleDraft?'入力を始めた質問は終了または変更されました。下書きは保持しています。現在の質問や追加指示へ送る場合は、内容を確認して入力欄を空にしてから入力し直してください。':unknownQuestion?'質問の識別情報を確認できないため回答できません。最新の状態を取得してください。':archived?'保存履歴は閲覧専用です。追加指示・回答・メール送信はできません。新しい作業の下書きに依頼文を使えます。':eligibility?.message||(stopping?'停止したチームは再開できません。新しい仕事を開始してください':agent&&eligibility?.allowed!==true?'送信できる状態か確認できません。最新の状態を取得してから確認してください。':'');
   $('messageEligibility').hidden=!$('messageEligibility').textContent;
@@ -3478,6 +3482,9 @@ function sharedBudgetMetrics(run) {
 }
 function runtimeStopMetrics(run) {
   const labels={human_stop:'人が停止',time_limit:'実行時間の上限',model_limit:'モデル呼び出し回数の上限',tool_limit:'ツール実行回数の上限',turn_limit:'担当のターン数上限',provider_timeout:'モデルAPIの応答待ちタイムアウト（自動再試行なし）',provider_output_limit:'モデル出力上限（未完了）'};
+  // A run can mix ordinary models and Copilot. Its aggregate reason carries no retry count.
+  if(run.pm_profile==='copilot-agent'||[run.pm_profiles,run.worker_profiles].some(ids=>Array.isArray(ids)&&ids.includes('copilot-agent')))
+    labels.provider_timeout='モデルAPIの応答待ちタイムアウト';
   const reasons=Array.isArray(run.stop_reasons)?run.stop_reasons:[run.stop_reason];
   const values=[...new Set(reasons.filter(reason=>typeof reason==='string'&&Object.hasOwn(labels,reason)))].map(reason=>labels[reason]);
   return values.length?[['担当の停止理由',values.join(' / ')]]:[];
@@ -3485,17 +3492,39 @@ function runtimeStopMetrics(run) {
 // Monitoring reads application observations only. It never dispatches work or
 // treats an animated line, elapsed time, or a model's prose as completion.
 function observedSeconds(value) { return typeof value==='number'&&Number.isFinite(value)&&value>=0?`${Math.floor(value)}秒`:'未記録'; }
+const BRIDGE_RETRY_LABELS={
+  submission_uncertain:'送信結果が不明',reply_unconfirmed:'回答を確認できませんでした',
+  conversation_unavailable:'会話を開けませんでした',duplicate_in_progress:'先の要求を処理中',
+  provider_timeout:'応答待ちタイムアウト'
+};
 function providerObservationLabel(agent) {
   const p=agent?.provider_observation;if(!p||p.schema_version!==1)return '';
   const labels={started:'呼び出し開始（通信段階は未観測）',queue_wait:'Local 受付待ち（キュー・GPU確認を含む）',admitted:'受付完了',response_wait:'API応答待ち',received:'応答受信',parse:'応答を検査中',completed:'応答処理完了',error:'呼び出しエラー',cancelled:'呼び出し取消',retry_wait:'設定済み再試行の待機'};
   if(!Object.hasOwn(labels,p.phase))return '';
   const archived=archivedAgent(agent)||p.history_only===true,parts=[archived?'保存時点':ui.networkConnected?'観測時点':'接続未確認・最後の観測',p.purpose==='compaction'?'文脈要約':'作業',labels[p.phase]];
-  if(p.phase==='queue_wait'&&p.admission_kind==='copilot')parts[parts.length-1]='Copilot 受付待ち';
+  const bridge=p.admission_kind==='copilot',waiting=p.phase==='retry_wait';
+  if(bridge&&p.phase==='queue_wait')parts[parts.length-1]='Copilot 受付待ち';
+  if(bridge&&waiting)parts[parts.length-1]='Copilot の再送待ち';
+  if(bridge&&['retry_wait','queue_wait','admitted','response_wait'].includes(p.phase)
+     &&typeof p.bridge_reason==='string'&&Object.hasOwn(BRIDGE_RETRY_LABELS,p.bridge_reason)){
+    parts.push(BRIDGE_RETRY_LABELS[p.bridge_reason]);
+    const target=p.same_conversation===true?'同じ会話 ID で':'同じ要求で';
+    parts.push(target+(p.phase==='response_wait'?'再確認中':'再確認予定'));
+  }
   parts.push(`この段階 ${observedSeconds(p.phase_elapsed_seconds)}`);
   const limit=p.phase==='queue_wait'?p.queue_timeout_seconds:p.phase==='response_wait'?p.request_timeout_seconds:null;
   if(typeof limit==='number'&&Number.isFinite(limit)&&limit>0)parts.push(`上限 ${observedSeconds(limit)}`);
-  if(Number.isSafeInteger(p.attempt)&&p.attempt>1)parts.push(`試行 ${p.attempt}`);
-  if(p.phase==='retry_wait'&&typeof p.retry_after_seconds==='number'&&Number.isFinite(p.retry_after_seconds)&&p.retry_after_seconds>0)parts.push(`次の試行まで約 ${Math.ceil(p.retry_after_seconds)}秒`);
+  // attempt counts HTTP posts, including the first. A wait precedes the next post.
+  const resend=waiting?p.attempt:p.attempt-1;
+  if(bridge&&Number.isSafeInteger(p.attempt)&&Number.isSafeInteger(p.attempt_limit)&&resend>0&&resend<p.attempt_limit)
+    parts.push(`再送 ${resend}/${p.attempt_limit-1}`);
+  else if(Number.isSafeInteger(p.attempt)&&p.attempt>1)parts.push(`試行 ${p.attempt}`);
+  if(waiting&&Number.isFinite(p.retry_after_seconds)&&p.retry_after_seconds>0){
+    // Only the observed elapsed time advances this value, even when offline or viewing history.
+    if(!bridge)parts.push(`次の試行まで約 ${Math.ceil(p.retry_after_seconds)}秒`);
+    else if(Number.isFinite(p.phase_elapsed_seconds)&&p.phase_elapsed_seconds>=0)
+      parts.push(`再送まで約 ${Math.ceil(Math.max(0,p.retry_after_seconds-p.phase_elapsed_seconds))}秒`);
+  }
   if(['error','cancelled'].includes(p.phase)&&['queue_wait','response_wait'].includes(p.previous_phase))parts.push(`${p.previous_phase==='queue_wait'?'直前の受付待ち':'直前の応答待ち'} ${observedSeconds(p.previous_phase_elapsed_seconds)}`);
   if(typeof p.observed_at==='number'&&Number.isFinite(p.observed_at))parts.push(localTime(p.observed_at));
   return parts.join(' · ');
@@ -3724,6 +3753,95 @@ async function pollState(fresh=false) {
     } finally {ui.polling=false;}
   })();return ui.pollPromise;
 }
+// A receipt belongs to one live server and one revision of a draft. It contains
+// neither the text nor the request body. An explicit retry of an unchanged
+// submission uses its original ID. A lookup can never start or enqueue work.
+function currentReceipt(agentId=null) {
+  const item=ui.unconfirmed.get(agentId);
+  if(!item||item.instance!==ui.instanceId)return null;
+  if(agentId===null)return item.draft===ui.taskDraftGeneration?item:null;
+  return item.draft===ui.draftRevisions.get(agentId)&&item.question===ui.draftQuestions.get(agentId)?item:null;
+}
+function prepareOperation(action,agentId=null) {
+  if(!ui.instanceId||!globalThis.crypto?.randomUUID)return {};
+  const item=currentReceipt(agentId)||{operationId:globalThis.crypto.randomUUID(),instance:ui.instanceId,
+    agent:agentId,run:action.run,draft:agentId===null?action.draftGeneration:action.draft,question:action.question};
+  action.receipt=item;
+  return {headers:{'X-Workbench-Operation':item.operationId}};
+}
+function rememberUnconfirmed(action,error) {
+  const item=action.receipt;
+  if(!item||ui.instanceId!==item.instance)return;
+  if(error.outcomeUnknown||['operation_pending','operation_uncertain'].includes(error.code)){
+    ui.unconfirmed.set(item.agent,item);
+    if(!currentReceipt(item.agent))ui.unconfirmed.delete(item.agent);
+  }
+}
+function renderReceiptButton(agentId=null) {
+  const button=$(agentId===null?'checkStartReceipt':'checkMessageReceipt');
+  if(!button)return;
+  const item=currentReceipt(agentId);
+  button.hidden=!item;
+  button.disabled=Boolean(item?.checking||(agentId===null?ui.startingRun:ui.busyMessage));
+  const label=item?.checking?'受付を照会中…':'再送せずに受付を確認';
+  if(button.textContent!==label)button.textContent=label;
+}
+function startAction() {
+  return {navigationGeneration:ui.navigationGeneration,dialogGeneration:ui.taskDialogGeneration,
+    draftGeneration:ui.taskDraftGeneration,workspaceGeneration:ui.workspaceGeneration,noticeGeneration:ui.noticeGeneration,runId:null};
+}
+async function confirmStart(action,id) {
+  action.runId=id;
+  if(ownsTaskDialog(action)&&$('screenViewAllow'))$('screenViewAllow').checked=false;
+  showPendingStart();
+  actionNotice(action,acceptedStartText(action));reconcileStartedRun();await pollState(true);
+}
+async function checkOperationReceipt(kind) {
+  const start=kind==='start',agentId=start?null:ui.selectedAgent;
+  if(!start&&!agentId)return;
+  const item=currentReceipt(agentId);
+  if(!item||item.checking||(start?ui.startingRun:ui.busyMessage))return;
+  const action=start?startAction():null,selection=ui.selectionGeneration;
+  const owns=()=>currentReceipt(agentId)===item&&(start?ownsTaskDialog(action):
+    ui.selectedAgent===agentId&&ui.selectedRun===item.run&&ui.selectionGeneration===selection);
+  const status=$(start?'runFormStatus':'messageStatus');
+  item.checking=true;renderReceiptButton(agentId);
+  try {
+    const result=await api('/api/operations/'+item.operationId,{headers:{'X-Workbench-Instance':item.instance}});
+    if(!owns())return;
+    if(result?.ok!==true||result.instance_id!==item.instance||result.operation_id!==item.operationId)
+      throw new Error();
+    if(result.status!=='accepted'){
+      const pending=result.status==='pending';
+      inlineStatus(status,pending?'受付処理中です。しばらくしてからもう一度確認してください。':
+        '受付済みか確認できませんでした。再送していません。実行一覧や作業ログも確認してください。',!pending);
+      return;
+    }
+    if(result.kind!==kind||typeof result.run_id!=='string'||!result.run_id||
+       (!start&&(result.run_id!==item.run||result.agent_id!==agentId)))throw new Error();
+    if(start){
+      ui.unconfirmed.delete(null);
+      ui.startOperation=action;ui.startingRun=true;syncStartControl();
+      await confirmStart(action,result.run_id);
+    }else{
+      // A question can close before its acknowledgement arrives. Never clear
+      // an answer now associated with a different question.
+      if(questionReplyTarget(getAgent())!==item.question||ui.drafts.get(agentId)!==$('messageInput').value){
+        inlineStatus(status,'先ほどの送信は受付済みです。質問や入力が変わったため下書きを残しました。');
+        return;
+      }
+      ui.unconfirmed.delete(agentId);
+      ui.drafts.delete(agentId);ui.draftQuestions.delete(agentId);$('messageInput').value='';
+      inlineStatus(status,'受付済みです。追加の送信はしていません。');
+      renderMessageInputPresence();renderConversation(getAgent());await pollState(true);
+    }
+  }catch(_){
+    if(owns())inlineStatus(status,'受付結果を確認できませんでした。入力はそのままで、再送していません。',true);
+  }finally{
+    item.checking=false;
+    if(start||ui.selectedAgent===agentId)renderReceiptButton(agentId);
+  }
+}
 async function initialize() {
   applyTaskOrchestrationDefaults();
   $('enableQuestionNotifications').addEventListener('click',requestQuestionNotificationPermission);
@@ -3813,27 +3931,28 @@ async function initialize() {
   $('settingsForm').addEventListener('invalid',event=>{const card=event.target.closest('.profile-editor');if(card&&card.querySelector('.profile-content').hidden)card.querySelector('[data-readonly]').click();},true);
   $('addProfile').addEventListener('click',()=>{const indexes=[...$('profilesEditor').children].map(node=>Number(node.dataset.index));const index=Math.max(-1,...indexes)+1;appendProfile({id:`profile-${index+1}`,label:'新しいプロファイル',kind:'local',base_url:'http://127.0.0.1:11434/v1',model:'',api_key_env:'',proxy_url:'',enabled:true,request_timeout_seconds:180,context_window_tokens:0},index,true,false);refreshFallbackChoices();markSettingsDirty();});
   $('settingsForm').addEventListener('submit',saveSettings);
+  $('checkStartReceipt').addEventListener('click',()=>checkOperationReceipt('start'));
+  $('checkMessageReceipt').addEventListener('click',()=>checkOperationReceipt('message'));
   $('runForm').addEventListener('submit',async event=>{
     event.preventDefault();const task=$('taskInput').value;if(!task.trim()||ui.startingRun||ui.taskReuseCandidate)return;
     const delegationIssue=taskOrchestrationIssue();if(delegationIssue){inlineStatus($('runFormStatus'),delegationIssue,true);return;}
     const workerProfiles=[...$('workerProfiles').querySelectorAll('input:checked')].map(input=>input.value);
     if(!workerProfiles.length&&Number($('maxWorkers').value)>0){inlineStatus($('runFormStatus'),'作業者に使ってよいプロファイルを1つ以上選んでください。',true);return;}
     trackTaskDraft();notice('');
-    const action={navigationGeneration:ui.navigationGeneration,dialogGeneration:ui.taskDialogGeneration,draftGeneration:ui.taskDraftGeneration,workspaceGeneration:ui.workspaceGeneration,noticeGeneration:ui.noticeGeneration,runId:null};
+    if(currentReceipt()?.checking)return;
+    const action=startAction();
     ui.startOperation=action;ui.startingRun=true;syncStartControl();inlineStatus($('runFormStatus'),'チームを準備しています…');
     try {
-      const response=await api('/api/runs',{method:'POST',body:runPayload()});
+      const response=await api('/api/runs',{method:'POST',body:runPayload(),...prepareOperation(action)});
+      if(ui.startOperation!==action)return;
       const id=response.run?.id||response.id||response.run_id;
       if(typeof id!=='string'||!id){const failure=new Error('開始応答の実行 ID を確認できませんでした。');failure.outcomeUnknown=true;throw failure;}
-      action.runId=id;
-      // Looking at the screen is ticked for one piece of work at a time: the next start begins without it.
-      if(ownsTaskDialog(action)&&$('screenViewAllow'))$('screenViewAllow').checked=false;
-      // A successful mutation remains accepted even if observing its state fails.
-      // Polling may discover it later; it must never repeat the creation request.
-      showPendingStart();
-      actionNotice(action,acceptedStartText(action));reconcileStartedRun();await pollState(true);
+      ui.unconfirmed.delete(null);
+      await confirmStart(action,id);
     }catch(error){
-      const message=errorText(error)+(error.outcomeUnknown?' 開始したかどうかは未確認です。実行一覧と接続状態を確認してから、再送信が必要か判断してください。':'');
+      if(ui.startOperation!==action)return;
+      if(!action.runId)rememberUnconfirmed(action,error);
+      const message=errorText(error)+(error.outcomeUnknown?' 開始したかどうかは未確認です。'+(currentReceipt()?'下のボタンで受付結果を確認できます。':'実行一覧と接続状態を確認してから、再送信が必要か判断してください。'):'');
       if($('taskDialog').open)inlineStatus($('runFormStatus'),(ownsTaskDialog(action)?'':'以前に送信した開始要求: ')+message+(ownsTaskDialog(action)?'':' 現在の下書きは送信していません。'),true);
       actionNotice(action,'送信した開始要求: '+message,true);
       if(ui.startOperation===action){ui.startOperation=null;ui.startingRun=false;}
@@ -3856,13 +3975,15 @@ async function initialize() {
     const currentTarget=()=>questionReplyTarget(ui.state.agents.find(item=>item.id===action.agent&&item.run_id===action.run))===action.question;
     const owns=()=>ui.messageOperation===action&&ui.instanceId===action.instance&&ui.selectedAgent===action.agent&&ui.selectedRun===action.run&&ui.selectionGeneration===action.selection&&ui.draftRevisions.get(action.agent)===action.draft&&currentTarget();
     const unchanged=()=>ui.messageOperation===action&&ui.instanceId===action.instance&&ui.draftRevisions.get(action.agent)===action.draft&&ui.drafts.get(agent.id)===text&&ui.draftQuestions.get(agent.id)===action.question&&currentTarget();
-    ui.messageOperation=action;ui.busyMessage=true;$('sendMessage').disabled=true;
+    if(currentReceipt(agent.id)?.checking)return;
+    ui.messageOperation=action;ui.busyMessage=true;$('sendMessage').disabled=true;renderReceiptButton(agent.id);
     try {
-      const request={method:'POST',body:{text}};
+      const request={method:'POST',body:{text},...prepareOperation(action,agent.id)};
       if(questionId!==null)request.body.question_id=questionId;
       const receipt=await api(`/api/agents/${encodeURIComponent(agent.id)}/message`,request);
       if(ui.messageOperation!==action||ui.instanceId!==action.instance)return;
       if(receipt?.ok!==true){const failure=new Error('応答の形式を確認できませんでした。');failure.outcomeUnknown=true;throw failure;}
+      ui.unconfirmed.delete(agent.id);
       if(unchanged()&&(owns()||ui.selectedAgent!==agent.id)){
         ui.drafts.delete(agent.id);
         ui.draftQuestions.delete(agent.id);
@@ -3871,7 +3992,11 @@ async function initialize() {
       }
       if(owns())inlineStatus($('messageStatus'),'送信しました。');await pollState(true);
     }
-    catch(error){if(owns())inlineStatus($('messageStatus'),errorText(error)+(error.outcomeUnknown?' 送信結果は未確認です。作業ログを確認してから再送信が必要か判断してください。':''),true);}
+    catch(error){
+      rememberUnconfirmed(action,error);
+      const guidance=currentReceipt(agent.id)?'受付状況や作業ログを確認してください。':'作業ログを確認してから再送信が必要か判断してください。';
+      if(owns())inlineStatus($('messageStatus'),errorText(error)+(error.outcomeUnknown?' 送信結果は未確認です。'+guidance:''),true);
+    }
     finally{if(ui.messageOperation===action&&ui.instanceId===action.instance){ui.messageOperation=null;ui.busyMessage=false;renderConversation(getAgent());renderMessageInputPresence();}}
   });
   try {

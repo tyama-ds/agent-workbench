@@ -329,6 +329,9 @@ async function allQuestionsAcceptance({page,fixture,compactFixture,artifacts,rep
       assert.equal(await focused(page.locator('#humanQuestion')),true);
       await page.keyboard.press('End');
       await page.waitForFunction(()=>{const question=document.querySelector('#humanQuestion');return question.scrollTop>0&&question.scrollHeight-question.clientHeight-question.scrollTop<=1;});
+      // End can advance the last pixel on the next frame. Measure a settled
+      // position before polling, then still require exact equality afterwards.
+      await paint();
       const questionScroll=await page.locator('#humanQuestion').evaluate(question=>question.scrollTop);
       await poll();assert.equal(await focused(page.locator('#humanQuestion')),true,'Polling retains full-question keyboard focus at '+name);
       assert.equal(await page.locator('#humanQuestion').evaluate(question=>question.scrollTop),questionScroll,'Unchanged question polling preserves its reading position');

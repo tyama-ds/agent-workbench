@@ -22,6 +22,7 @@ from aiohttp import ClientSession, ClientTimeout, web
 
 from .config import Settings, ROOT, COPILOT_PROFILE_ID, SEARCH_KEY_UNSUPPORTED, preview_settings_import, text
 from .engine import Engine, WorkBoardError
+from .operation_receipts import OperationError, OperationReceipts
 from .questions import QuestionConflict
 from .redaction import RedactionCapacityError, REDACTION_CAPACITY_MESSAGE
 from .history import HistoryError, ArchivedReadOnly
@@ -29,6 +30,7 @@ from .securestore import CredentialStorageError, SavedCredentialIdentityChange
 from .runtime_paths import FROZEN
 
 APP_KEY = web.AppKey('engine', Engine)
+OPERATION_UNCERTAIN = web.RequestKey('operation_uncertain', bool)
 STATIC = ROOT / 'static'
 FACE_STYLES = frozenset({'real', 'anime'})         # the sets of pictures under static/faces
 FACE_FILE = re.compile(r'(0[1-9]|1[0-9]|2[0-6])\.webp')  # 01.webp to 26.webp
@@ -102,6 +104,8 @@ class BrowserAuth:
             response = web.json_response({'ok': False, 'code': 'instance_changed',
                 'instance_id': request.app[APP_KEY].instance_id,
                 'error': 'サーバーが再起動したか、起動識別子が不足しています。最新の設定・状態を読み込み、内容を確認してから操作してください。'}, status=409)
+        except OperationError as exc:
+            response = web.json_response({'ok': False, 'code': exc.code, 'error': str(exc)}, status=exc.status)
         except RedactionCapacityError:
             response = web.json_response({'ok': False, 'error': REDACTION_CAPACITY_MESSAGE,
                                           'code': 'redaction_capacity'}, status=409)
@@ -123,6 +127,11 @@ class BrowserAuth:
                                               'code': 'redaction_capacity'}, status=409)
         except OSError:
             response = web.json_response({'ok': False, 'error': 'ファイルまたはネットワーク操作に失敗しました'}, status=503)
+        if request.get(OPERATION_UNCERTAIN):
+            # Preserve typed errors (including history and credential failures)
+            # while telling the page not to treat a possible commit as a rejection.
+            response = web.json_response({**json.loads(response.body), 'operation_status': 'uncertain'},
+                                         status=response.status)
         response.headers.update({'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff',
             'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY',
             'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'",
@@ -153,6 +162,7 @@ async def body(request):
 def create_app(directory: Path, auth: BrowserAuth, *, client=None):
     settings = Settings(private_directory(directory))
     engine = Engine(settings, client)
+    operations = OperationReceipts()
     app = web.Application(middlewares=[auth.middleware], client_max_size=1024 * 1024)
     app[APP_KEY] = engine
 
@@ -312,8 +322,59 @@ def create_app(directory: Path, auth: BrowserAuth, *, client=None):
         return web.json_response(engine.selected_snapshot(run_id=request.query.get('run_id'),
                                                           agent_id=request.query.get('agent_id')))
 
-    async def start(request):
-        return web.json_response(await engine.start_run(await body(request)))
+    async def operation_status(request):
+        # Other reads may discover the current instance. This read must never
+        # turn a restart into an apparent negative acknowledgement.
+        if request.headers.getall('X-Workbench-Instance', []) != [engine.instance_id]:
+            raise InstanceChanged()
+        return web.json_response({**operations.lookup(request.match_info['operation_id']),
+                                  'instance_id': engine.instance_id})
+
+    async def submit(request):
+        agent_id = request.match_info.get('id', '')
+        value = await body(request)
+
+        async def apply():
+            if agent_id:
+                return await engine.human_message(agent_id, value.get('text'), question_id=value.get('question_id'))
+            return await engine.start_run(value)
+
+        keys = request.headers.getall('X-Workbench-Operation', [])
+        if not keys:
+            return web.json_response(await apply())
+        if len(keys) != 1:
+            raise OperationError('invalid_operation_id')
+        ident = keys[0]
+        receipt = operations.claim(ident, 'message' if agent_id else 'start', agent_id, value)
+        if receipt.status == 'accepted':
+            return web.json_response(receipt.acknowledgement())
+        # Runs are retained for the instance. Human enqueue advances the
+        # target's revision before inserting the message. A change is enough
+        # to prevent re-entry, even if another start may have raced with us.
+        agent = engine.agents.get(agent_id)
+        before = agent.result_revision if agent else len(engine.runs)
+        try:
+            result = await apply()
+            if result.get('ok') is not True:
+                raise OperationError('operation_uncertain')
+            run_id = engine.agents[agent_id].run_id if agent_id else result['run']['id']
+            receipt.accept(run_id, agent_id)
+        except OperationError:
+            raise
+        except (ValueError, OSError):
+            after = agent.result_revision if agent else len(engine.runs)
+            if before == after:
+                operations.reject(ident)
+            raise
+        except Exception:
+            raise OperationError('operation_uncertain') from None
+        finally:
+            # Includes cancellation after a possible side effect. Never roll
+            # back acceptance on a later serialization or network failure.
+            if receipt.status == 'pending':
+                receipt.status = 'uncertain'
+                request[OPERATION_UNCERTAIN] = True
+        return web.json_response(result)
 
     async def stop(request):
         await body(request)
@@ -346,11 +407,6 @@ def create_app(directory: Path, auth: BrowserAuth, *, client=None):
     async def stop_agent(request):
         await body(request)
         return web.json_response(await engine.stop_agent(request.match_info['id']))
-
-    async def message(request):
-        value = await body(request)
-        return web.json_response(await engine.human_message(request.match_info['id'], value.get('text'),
-            question_id=value.get('question_id')))
 
     async def slide_picture(request):
         # A picture of one slide of a file the work saved, for the person at the screen. The file is named, never
@@ -417,11 +473,12 @@ def create_app(directory: Path, auth: BrowserAuth, *, client=None):
     app.router.add_post('/api/copilot-agent-start', copilot_start)
     app.router.add_post('/api/secrets', secret)
     app.router.add_get('/api/state', state)
-    app.router.add_post('/api/runs', start)
+    app.router.add_post('/api/runs', submit)
+    app.router.add_get('/api/operations/{operation_id}', operation_status)
     app.router.add_post('/api/run-preflight', preflight)
     app.router.add_post('/api/runs/{id}/stop', stop)
     app.router.add_post('/api/runs/{id}/restore', restore)
-    app.router.add_post('/api/agents/{id}/message', message)
+    app.router.add_post('/api/agents/{id}/message', submit)
     app.router.add_post('/api/agents/{id}/stop', stop_agent)
     app.router.add_post('/api/agents/{id}/approval', approval)
     app.router.add_post('/api/agents/{id}/approval-file', approval_file)

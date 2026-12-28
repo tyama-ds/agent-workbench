@@ -22,6 +22,8 @@ _OBSERVER = ContextVar('workbench_provider_observer', default=None)
 _CALL = ContextVar('workbench_provider_observation_call', default=None)
 _PHASES = frozenset({'queue_wait', 'admitted', 'response_wait', 'received', 'parse',
                      'completed', 'error', 'cancelled', 'retry_wait'})
+_BRIDGE_REASONS = frozenset({'submission_uncertain', 'reply_unconfirmed', 'conversation_unavailable',
+                             'duplicate_in_progress', 'provider_timeout'})
 _USAGE_FIELDS = ('input_tokens', 'output_tokens', 'total_tokens', 'prompt_tokens',
                  'completion_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens')
 _USAGE_DETAILS = {'prompt_tokens_details': ('cached_tokens', 'audio_tokens'),
@@ -84,6 +86,7 @@ class _Observation:
         self.provider_kind = 'unknown'
         self.admission_kind = 'none'
         self.request_timeout = self.queue_timeout = None
+        self.bridge_retry = None
         self.callback_failures = 0
         self.emitting = False
 
@@ -97,7 +100,8 @@ class _Observation:
         self.queue_timeout = _seconds(queue_timeout_seconds)
         self.attempt_limit = attempt_limit if type(attempt_limit) is int and 1 <= attempt_limit <= 4 else 1
 
-    def emit(self, phase, *, attempt=None, terminal=False, retry_after_seconds=None, error=None, usage=None):
+    def emit(self, phase, *, attempt=None, terminal=False, retry_after_seconds=None, error=None, usage=None,
+             bridge_reason=None, same_conversation=False):
         if self.emitting or phase not in _PHASES:
             return
         now, wall = time.monotonic(), time.time()
@@ -118,6 +122,14 @@ class _Observation:
             value.update(previous_phase=previous, previous_phase_elapsed_seconds=previous_elapsed)
         if retry_after_seconds is not None:
             value['retry_after_seconds'] = _seconds(retry_after_seconds)
+        if phase == 'retry_wait':
+            # Keep only a known reason and a flag, never headers or the conversation ID.
+            self.bridge_retry = None
+            if (self.admission_kind == 'copilot' and type(bridge_reason) is str
+                    and bridge_reason in _BRIDGE_REASONS):
+                self.bridge_retry = {'bridge_reason': bridge_reason, 'same_conversation': same_conversation is True}
+        if self.bridge_retry and phase in ('retry_wait', 'queue_wait', 'admitted', 'response_wait'):
+            value.update(self.bridge_retry)
         if error is not None:
             value['error_type'] = _error_type(error)
         if usage is not None:

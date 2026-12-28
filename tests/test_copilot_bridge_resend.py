@@ -42,6 +42,42 @@ async def complete(client, current, *, retries=0):
                                  conversation_id='run/same-worker')
 
 
+@pytest.mark.parametrize('bridge', [True, False])
+async def test_summary_retries_stay_in_one_distinct_conversation_per_call(tmp_path, waits, bridge):
+    from test_context_compaction import seeded, call_args, summary_reply
+
+    seen = []
+
+    async def handler(request):
+        seen.append((request.headers.get('X-Conversation-Id'), request.raw_headers, await request.read()))
+        if bridge and len(seen) == 1:
+            return failure(422, 'reply_unconfirmed')
+        return web.json_response(response(summary_reply().text))
+
+    async with fake_server(handler) as base:
+        engine, run, agent = await seeded(tmp_path, ProviderClient())
+        try:
+            local, tools, limits = call_args(engine, run, agent)
+            current = profile(base) if bridge else {**local, 'base_url': base}
+            await engine._ensure_context(run, agent, current, tools, limits)
+            assert agent.compactions == run['model_calls'] == 1
+            if not bridge:
+                assert len(seen) == 1 and seen[0][0] is None and waits == []
+                return
+            main = f'{run["id"]}/{agent.id}'
+            assert waits == [30] and len(seen) == 2 and seen[0] == seen[1]
+            assert seen[0][0] == main + '/summary-1'
+            # More context on the same worker requires a new independent summary.
+            for n in range(16):
+                engine._append_context(agent, {'role': 'assistant', 'content': str(n) + 'b' * 1800})
+            await engine._ensure_context(run, agent, current, tools, limits)
+            assert agent.compactions == run['model_calls'] == 2
+            assert len(seen) == 3 and seen[-1][0] == main + '/summary-2'
+            assert run['tool_calls'] == 0
+        finally:
+            await engine.close()
+
+
 async def test_engine_recovers_identical_http_request_before_running_tool_once(tmp_path, waits):
     seen, writes = [], []
 
