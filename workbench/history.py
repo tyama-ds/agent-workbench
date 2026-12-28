@@ -13,6 +13,7 @@ import sqlite3
 import stat
 import time
 
+from . import personas
 from .coordination_view import validate_coordination, restore_coordination_metadata
 
 SCHEMA_VERSION = 1
@@ -24,8 +25,8 @@ MAX_ITEMS = 50000
 RUN_FIELDS = frozenset(('id', 'task', 'pm_profile', 'pm_profiles', 'pm_agent_ids', 'worker_profiles',
     'delegation_level', 'workers_per_pm', 'max_delegation_depth', 'max_workers', 'status', 'created_at', 'model_calls', 'tool_calls',
     'auto_collaborations', 'work_board', 'max_auto_collaborations', 'collaboration_limit_reached', 'agent_ids',
-    'budget', 'stop_reason', 'stop_reasons', 'ordered_reference', 'coordination', 'skills', 'adaptive_team', 'formation', 'worker_recoveries', 'approval_mode', 'turn_work', 'test_check', 'output_check', 'search_use', 'browser_fetch', 'python', 'review', 'browser_operation', 'screen_view', 'persona', 'deliverables', 'human_fetch', 'pm_face'))
-AGENT_FIELDS = frozenset(('id', 'run_id', 'name', 'role', 'profile_id', 'parent_id', 'status', 'question',
+    'budget', 'stop_reason', 'stop_reasons', 'ordered_reference', 'coordination', 'skills', 'adaptive_team', 'formation', 'worker_recoveries', 'approval_mode', 'turn_work', 'test_check', 'output_check', 'search_use', 'browser_fetch', 'python', 'review', 'browser_operation', 'screen_view', 'persona', 'deliverables', 'human_fetch', 'pm_face', 'worker_cast'))
+AGENT_FIELDS = frozenset(('id', 'run_id', 'name', 'role', 'profile_id', 'parent_id', 'status', 'question', 'face_id',
     'last_error', 'turns', 'assignment', 'configured_profile', 'logs', 'results', 'output_receipts',
     'results_omitted', 'receipts_omitted', 'result_revision', 'stop_reason', 'coordination', 'worker_dependencies', 'question_state', 'hierarchy', 'kind', 'recovery', 'read_only_worker', 'plan', 'turn_player'))
 LOG_FIELDS = frozenset(('id', 'kind', 'text', 'thinking', 'at'))
@@ -95,6 +96,8 @@ def redact_document(document, redact):
             result['run'][key] = document['run'][key]
     if isinstance(document['run'].get('pm_face'), str) and re.fullmatch(r'[a-z]{1,24}', document['run']['pm_face']):
         result['run']['pm_face'] = document['run']['pm_face']   # a character's id (the face chosen for the coordinator)
+    if 'worker_cast' in document['run']:
+        result['run']['worker_cast'] = personas.visible_cast(document['run']['worker_cast'], lambda text: redact_tree(text, redact))
     # Validated diagnostics are fixed application metadata, never credential text.
     restore(document['run'], result['run'], ('budget', 'stop_reason', 'stop_reasons'))
     if document['run'].get('adaptive_team') is True:
@@ -109,7 +112,7 @@ def redact_document(document, redact):
             after['candidate']['feedback'] = after['candidate']['feedback'][:4000]
     restore_coordination_metadata(document['run'].get('coordination'), result['run'].get('coordination'))
     for before, after in zip(document['agents'], result['agents']):
-        restore(before, after, ('id', 'run_id', 'parent_id'))
+        restore(before, after, ('id', 'run_id', 'parent_id', 'face_id'))
         restore(before, after, ('hierarchy',))
         enum(before, after, 'kind', {'author', 'independent_reviewer'})
         if before.get('read_only_worker') is True:
@@ -387,6 +390,15 @@ def validate(document):
     if not isinstance(run, dict) or not set(run) <= RUN_FIELDS:
         raise HistoryError('履歴の作業情報が不正です。')
     _text_fields(run, ('id', 'task', 'status'))
+    if 'worker_cast' in run:
+        first = run.get('pm_face', '')
+        try:
+            if first != '' and not personas.known(first):
+                raise ValueError
+            if personas.checked_cast(run['worker_cast'], first) != run['worker_cast']:
+                raise ValueError
+        except ValueError:
+            raise HistoryError('履歴のワーカーの人物設定が不正です。') from None
     if re.fullmatch(r'r-[0-9a-f]{16}', run['id']) is None or not _time(run.get('created_at')):
         raise HistoryError('履歴の作業識別子・時刻が不正です。')
     if 'budget' in run:
@@ -409,6 +421,8 @@ def validate(document):
         raise HistoryError('履歴の掲示板情報が不正です。')
     _rows(document['agents'], AGENT_FIELDS)
     for member in document['agents']:
+        if 'face_id' in member and not personas.known(member['face_id']):
+            raise HistoryError('履歴の担当者の顔が不正です。')
         if 'recovery' in member:
             _recovery(member['recovery'])
     if 'worker_recoveries' in run and (type(run['worker_recoveries']) is not int

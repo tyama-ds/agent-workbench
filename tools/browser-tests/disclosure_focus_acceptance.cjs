@@ -111,8 +111,15 @@ async function disclosureFocusAcceptance({page,fixture,compactFixture,artifacts,
       await poll(()=>{pm.logs=logs('PM');});
       const draft=`[SYNTHETIC] ${name} 未送信の下書き。\n選択範囲も保持します。`;
       await page.locator('#messageInput').fill(draft);
-      // Enter the first native summary using Tab, not a synthetic click handler.
+      // The portrait is a native button before the first disclosure.
       await page.locator('#conversationHeading').focus();await page.keyboard.press('Tab');
+      assert.equal(await focused(page.locator('#conversationFace')),true,'Profile is keyboard accessible');
+      await page.keyboard.press('Enter');
+      await page.locator('#workerProfileDialog').waitFor({state:'visible'});
+      await page.keyboard.press('Escape');
+      await page.locator('#workerProfileDialog').waitFor({state:'hidden'});
+      assert.equal(await focused(page.locator('#conversationFace')),true,'Closing the profile restores focus');
+      await page.keyboard.press('Tab');
       assert.equal(await focused(page.locator('#inspectorBrief > summary')),true,'The inspector brief is the first native disclosure after the heading');
       await page.keyboard.press('Tab');
       if(await page.locator('#inspectorBrief').evaluate(element=>element.open)){

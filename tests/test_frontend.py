@@ -115,7 +115,8 @@ def test_cockpit_has_unique_targets_and_original_local_assets():
 
 
 def test_cockpit_filter_is_searchable_and_only_flags_real_questions():
-    source = re.search(r"function needsHuman\(.*?\n\}", APP, re.S).group()
+    source = APP[APP.index('function workerProfile('):APP.index('function castFace(')]
+    source += re.search(r"function needsHuman\(.*?\n\}", APP, re.S).group()
     archive = '\n'.join(line for line in APP.splitlines() if line.startswith(('function archivedRun(', 'function archivedAgent(')))
     result = run_javascript("""
 const ui={needsOnly:false,state:{runs:[]}};let search='';const $=()=>({value:search});

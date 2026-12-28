@@ -581,7 +581,8 @@ class VerificationMixin:
                 self._deliverables_publish(run)
                 self.event(run['id'], agent.id, 'review', '提出前レビュー: モデル呼び出しまたは連携の上限に近いため、行いませんでした')
                 return None
-            reviewer = self._new_agent(run, profile, 'reviewer', agent.id, assignment=self._review_assignment(run, files))
+            reviewer = self._new_agent(run, profile, 'reviewer', agent.id, assignment=self._review_assignment(run, files),
+                                       _kind='reviewer')
             reviewer.read_only = reviewer._reviewer = True
             # The application's own check: not one of the coordinator's workers whose report it accepts or waits on by rule.
             reviewer._settled = True

@@ -862,6 +862,7 @@ function runPayload() {
   if($('personaAllow')&&$('personaAllow').checked!==true)payload.persona=false;
   // The face the human chose for the coordinator; without a choice the faces are dealt as before.
   if(FACES.some(face=>face.id===$('pmFaceSelect')?.value))payload.pm_face=$('pmFaceSelect').value;
+  if(ui.workerCast?.length)payload.worker_cast=ui.workerCast.map(row=>({...row}));
   if(ui.config?.python?.executable&&$('pythonAllow')){
     const python=$('pythonAllow').checked===true;
     if(python!==(ui.config?.python?.enabled===true))payload.python=python;
@@ -1090,7 +1091,7 @@ function setBriefOpen(open,preview=true) {
 function needsHuman(agent) { return !archivedAgent(agent)&&(agent.status_reason==='human_input'||(Boolean(agent.question)&&['waiting','waiting_human','needs_input'].includes(agent.status))); }
 function filteredAgents(agents) {
   const query=$('agentSearch').value.trim().toLocaleLowerCase();
-  return agents.filter(agent=>(!ui.needsOnly||needsHuman(agent))&&(!query||[agent.name,agent.id,agent.assignment,agent.profile_id].join(' ').toLocaleLowerCase().includes(query)));
+  return agents.filter(agent=>(!ui.needsOnly||needsHuman(agent))&&(!query||[workerDisplayName(agent),agent.id,agent.assignment,agent.profile_id].join(' ').toLocaleLowerCase().includes(query)));
 }
 const FORMATION_PHASES={unplanned:'編成前',working:'作成中',reviewing:'独立レビュー中',accepted:'独立レビュー承認済み・PM完了待ち',revise:'修正依頼',stale:'前提変更・再提出待ち',blocked:'確認待ち・未完了',complete:'独立レビューとPM完了を確認'};
 function formationView(run) {
@@ -1421,7 +1422,7 @@ function questionAvailability(agent) {
 function shortRunId(run) { return String(run.id).slice(-8); }
 function questionMatches(entry) {
   const query=$('agentSearch').value.trim().toLocaleLowerCase(),{run,agent}=entry;
-  return !query||[run.task,run.id,agent.name,agent.id,agent.assignment,agent.profile_id,agent.question].join(' ').toLocaleLowerCase().includes(query);
+  return !query||[run.task,run.id,workerDisplayName(agent),agent.id,agent.assignment,agent.profile_id,agent.question].join(' ').toLocaleLowerCase().includes(query);
 }
 function renderQuestionSummary(entries) {
   const count=entries.length,allowed=entries.filter(({agent})=>agent.message_eligibility?.allowed===true).length,
@@ -1475,7 +1476,7 @@ function renderQuestions(entries) {
       sourceLine.append(element('span','question-run-id',`チーム ${shortRunId(run)}`));if(inputBadge)sourceLine.append(inputBadge);
       source.append(sourceLine,element('span','question-run-title',String(run.task||'作業').split('\n')[0]));
       card.append(source,
-        element('span','agent-name',`${agentRoleLabel(agent)} · ${agent.name||agent.id}`),
+        element('span','agent-name',`${agentRoleLabel(agent)} · ${workerDisplayName(agent)}`),
         element('span','question-preview',agent.question.length>180?agent.question.slice(0,180)+'…':agent.question),
         element('span','question-timing',questionTimingLabel(agent)),
         element('span','question-availability',availability.label+(availability.message?' · '+availability.message:'')));
@@ -2007,6 +2008,8 @@ function faceOrder(runId,first='') {
 }
 function runPmFace(runId) { const chosen=(ui.state?.runs||[]).find(run=>run.id===runId)?.pm_face;return typeof chosen==='string'?chosen:''; }
 function agentFace(agent) {
+  const assigned=agent.face_id&&FACES.find(face=>face.id===agent.face_id);
+  if(assigned)return assigned;
   const place=Math.max(0,(ui.state?.agents||[]).filter(item=>item.run_id===agent.run_id).findIndex(item=>item.id===agent.id));
   return FACES[faceOrder(agent.run_id,runPmFace(agent.run_id))[place%FACES.length]];
 }
@@ -2015,6 +2018,7 @@ function fillPmFaceChoices() {
   const select=$('pmFaceSelect');if(!select||!select.appendChild)return;
   if((select.children?.length||0)<=1)for(const face of FACES){const option=element('option','',`${face.name}（${face.kind==='robot'?'ロボット':'人'}）`);option.value=face.id;select.appendChild(option);}
   select.value=ui.pmFace||'';
+  for(const option of Array.from(select.options||[]))option.disabled=Boolean(ui.workerCast?.some(row=>row.face===option.value));
 }
 // The manners in use: the illustration and the real pictures, and the anime pictures only where the human ticked them.
 function faceStyles() { return ui.faceAnime===true?FACE_STYLES:FACE_STYLES.filter(style=>style!=='anime'); }
@@ -2024,17 +2028,241 @@ function faceStyle(runId) { const styles=faceStyles();return styles.includes(ui.
 // what was saved is taken over when the configuration is read, and a change is saved at once.
 function applyFacePreferences(value) {
   const anime=value?.face_anime===true,style=['flat','real','anime'].includes(value?.face_style)&&(value.face_style!=='anime'||anime)?value.face_style:'';
-  ui.faceAnime=anime;ui.faceStyle=style;ui.pmFace=FACES.some(face=>face.id===value?.pm_face)?value.pm_face:'';fillPmFaceChoices();
+  ui.faceAnime=anime;ui.faceStyle=style;ui.pmFace=FACES.some(face=>face.id===value?.pm_face)?value.pm_face:'';
+  ui.workerCast=Array.isArray(value?.worker_cast)?value.worker_cast.map(row=>({...row})):[];
+  fillPmFaceChoices();renderCastSummary();
   const select=$('faceStyleSelect'),box=$('faceAnimeAllow');if(!select||!box)return;
   box.checked=anime;select.value=style||'auto';
   const option=select.querySelector?.('option[value="anime"]');if(option)option.disabled=!anime;
 }
-async function saveFacePreferences() {
-  const wanted={face_style:ui.faceStyle||'auto',face_anime:ui.faceAnime===true,...(ui.pmFace?{pm_face:ui.pmFace}:{})},status=$('facePreferenceStatus');
-  try{await api('/api/preferences',{method:'PUT',body:wanted});if(status)status.textContent='';}
-  catch(_){if(status)status.textContent='絵柄の選択を保存できませんでした。この画面を開いている間は、選んだとおりに表示します。';}
+async function saveFacePreferences(cast=ui.workerCast,style=ui.faceStyle) {
+  const wanted={face_style:style||'auto',face_anime:ui.faceAnime===true,...(ui.pmFace?{pm_face:ui.pmFace}:{}),
+    ...(cast?.length?{worker_cast:cast.map(row=>({...row}))}:{})},status=$('facePreferenceStatus');
+  // The style, coordinator and worker choices share one file. Keep the writes in order.
+  const before=ui.savingFaces;
+  const save=async()=>{if(before)await before.catch(()=>{});return api('/api/preferences',{method:'PUT',body:wanted});};
+  const pending=ui.savingFaces=save();
+  try{const result=await pending;if(status)status.textContent='';return result?.preferences||true;}
+  catch(_){if(status)status.textContent='顔とプロフィールの選択を保存できませんでした。';return false;}
+  finally{if(ui.savingFaces===pending)ui.savingFaces=null;}
 }
 function agentFaceSvg(agent) { return faceElement(agentFace(agent),faceStyle(agent.run_id)); }
+// Worker choices are a draft until saved. Jobs always use their own snapshot,
+// including when preferences later change or the job is opened from history.
+const CAST_VOICES={
+  default:['本人らしく','選んだキャラクターの元の口調で話します。'],
+  concise:['簡潔','要点を短く、結論から伝えます。'],
+  gentle:['穏やか','やわらかく丁寧な言い方で伝えます。'],
+  analytical:['論理的','根拠と結論を整理して説明します。'],
+  curious:['好奇心旺盛','気づきや疑問をわかりやすく伝えます。'],
+  energetic:['快活','明るく、はきはきと話します。'],
+  cautious:['慎重','確かなことと未確認のことを区別して話します。']
+};
+function workerProfile(agent) {
+  if(!agent?.face_id)return;
+  const run=ui.state?.runs?.find(row=>row.id===agent.run_id);
+  return run?.worker_cast?.find(item=>item.face===agent.face_id);
+}
+function workerDisplayName(agent) {
+  const name=workerProfile(agent)?.name;
+  return (name?name+' · ':'')+(agent.name||agent.id);
+}
+function castFace(id) { return FACES.find(face=>face.id===id); }
+function castPortrait(face,style=ui.castDraft?.style??ui.faceStyle) { return faceElement(face,faceStyles().includes(style)?style:'real'); }
+function renderCastSummary() {
+  const area=$('castSummary');
+  if(!area?.replaceChildren)return;
+  area.replaceChildren();
+  const rows=ui.workerCast||[];
+  if(!rows.length){area.textContent='おまかせ　·　写真、性格、プロフィールを選べます';return;}
+  for(const [index,row] of rows.entries()){
+    const face=castFace(row.face);
+    if(!face)continue;
+    const chip=element('span','cast-chip');
+    chip.append(castPortrait(face,ui.faceStyle),element('span','',String(index+1)+'　'+(row.name||face.name)));
+    area.appendChild(chip);
+  }
+}
+function openWorkerProfile() {
+  const agent=getAgent(),run=getRun();if(!agent)return;
+  const profile=workerProfile(agent),face=agentFace(agent);
+  $('workerProfilePhoto').replaceChildren(agentFaceSvg(agent));
+  $('workerProfileTitle').textContent=profile?.name||face.name;
+  $('workerProfileRole').textContent=[agent.name,profile?.name?face.name:'',agent.profile_id].filter(Boolean).join(' · ');
+  const voice=CAST_VOICES[profile?.personality]||CAST_VOICES.default;
+  const neutral=agent.kind==='independent_reviewer'||agent.role==='reviewer'||agent.coordination?.kind==='ordered_work';
+  $('workerProfileVoice').textContent=run?.persona===false?'担当の口調はオフ':neutral?'通常の口調':('性格　'+voice[0]);
+  $('workerProfileBio').textContent=profile?.bio||agent.assignment||'';
+  $('workerProfileDialog').showModal();
+}
+function castMatches(face) {
+  const filter=$('castFilter').value,term=$('castSearch').value.trim().normalize('NFKC').toLowerCase();
+  const row=ui.castDraft.rows.find(item=>item.face===face.id);
+  if(filter==='chosen'?!row:filter&&filter!==face.kind)return false;
+  return [face.name,face.id,row?.name||''].some(s=>s.normalize('NFKC').toLowerCase().includes(term));
+}
+function renderCastGrid() {
+  const {rows}=ui.castDraft,grid=$('castGrid');
+  const found=FACES.filter(castMatches);
+  if(!found.some(face=>face.id===ui.castDraft.focus))ui.castDraft.focus=found[0]?.id;
+  const {focus}=ui.castDraft;
+  grid.replaceChildren();
+  if(!found.length)grid.appendChild(element('p','cast-empty','該当する人物がいません。名前や絞り込みを変えてください。'));
+  for(const face of found){
+    const index=rows.findIndex(row=>row.face===face.id);
+    const button=element('button','cast-tile');button.type='button';button.dataset.face=face.id;
+    button.setAttribute('aria-pressed',String(face.id===focus));
+    const title=rows[index]?.name||face.name;
+    button.title=title;
+    button.append(castPortrait(face),element('span','cast-caption',title));
+    if(index>=0||face.id===ui.pmFace)button.appendChild(element('span','cast-marker',index>=0?String(index+1):'PM'));
+    button.addEventListener('click',()=>selectCastFace(face.id));
+    grid.appendChild(button);
+  }
+}
+function filterCast() {
+  renderCastGrid();renderCastEditor();renderCastOrder();
+  $('castGrid').scrollTop=0;
+}
+function selectCastFace(id) {
+  if(!ui.castDraft||ui.castDraft.busy)return;
+  ui.castDraft.focus=id;
+  if(!castMatches(castFace(id))){
+    $('castSearch').value='';$('castFilter').value='';
+    renderCastGrid();
+  }
+  for(const button of $('castGrid').querySelectorAll('button'))button.setAttribute('aria-pressed',String(button.dataset.face===id));
+  renderCastEditor();renderCastOrder();
+}
+function renderCastVoice() {
+  const voice=CAST_VOICES[$('castPersonality').value]||CAST_VOICES.default;
+  $('castVoice').textContent=$('personaAllow')?.checked===false?'この作業では「担当の口調」がオフです。':voice[1];
+}
+function renderCastEditor() {
+  const {focus,rows}=ui.castDraft,face=castFace(focus),index=rows.findIndex(row=>row.face===focus),row=rows[index];
+  const pm=ui.pmFace===focus;
+  $('castPhoto').replaceChildren(...(face?[castPortrait(face)]:[]));
+  $('castCharacter').textContent=face?.name||'人物を選んでください';
+  $('castDetails').textContent=!face?'':pm?'この人物は PM に選ばれています':row?'ワーカー '+(index+1)+' として選択中':face.kind==='robot'?'ロボット':'人物';
+  const toggle=$('castToggle');
+  toggle.textContent=pm?'PM として選択中':row?'選択から外す':rows.length>=16?'選択上限に達しました':'＋ ワーカーに追加';
+  toggle.disabled=!face||pm||(!row&&rows.length>=16);
+  toggle.className='button '+(row?'secondary':'primary');
+  $('castFields').disabled=!row;
+  $('castName').value=row?.name||'';$('castName').placeholder=face?.name||'';
+  $('castBio').value=row?.bio||'';$('castRemaining').textContent=$('castBio').value.length+' / 160';
+  $('castPersonality').value=row?.personality||'default';
+  renderCastVoice();
+}
+function renderCastOrder() {
+  const {focus,rows}=ui.castDraft,index=rows.findIndex(row=>row.face===focus);
+  const order=$('castOrder'),max=Number($('maxWorkers').value);
+  $('castCount').textContent='割り当て順　'+rows.length+' / 16';
+  $('castEarlier').disabled=index<=0;$('castLater').disabled=index<0||index===rows.length-1;
+  $('castReset').disabled=!rows.length;
+  order.replaceChildren();
+  if(!rows.length)order.textContent='全員おまかせ';
+  for(const [i,item] of rows.entries()){
+    const face=castFace(item.face),chip=element('button','cast-chip');chip.type='button';
+    chip.dataset.face=item.face;
+    chip.setAttribute('aria-pressed',String(item.face===focus));
+    chip.append(castPortrait(face),element('span','',(i+1)+'　'+(item.name||face.name)));
+    chip.addEventListener('click',()=>selectCastFace(item.face));
+    order.appendChild(chip);
+    if(item.face===focus&&chip.offsetLeft+chip.offsetWidth>order.scrollLeft+order.clientWidth)
+      order.scrollLeft=chip.offsetLeft+chip.offsetWidth-order.clientWidth;
+    if(item.face===focus&&chip.offsetLeft<order.scrollLeft)order.scrollLeft=chip.offsetLeft;
+  }
+  $('castStatus').textContent=max===0?'上限が0人のため、この作業は PM のみです。':rows.length>max?
+    '現在の上限は'+max+'人です。選択は次回の作業にも残ります。':'追加した人を選ぶと、性格やプロフィールを編集できます。';
+}
+function changeCast(action) {
+  const draft=ui.castDraft;if(!draft||draft.busy)return;
+  const {focus,rows}=draft,index=rows.findIndex(row=>row.face===focus);
+  if(action==='toggle'){
+    if(index>=0)rows.splice(index,1);
+    else if(focus&&focus!==ui.pmFace&&rows.length<16)rows.push({face:focus,name:'',bio:'',personality:'default'});
+  }else if(action==='reset')rows.splice(0);
+  else if(index>=0&&index+action>=0&&index+action<rows.length){
+    rows.splice(index+action,0,rows.splice(index,1)[0]);
+  }
+  renderCastGrid();renderCastEditor();renderCastOrder();
+}
+function editCastField(field,value) {
+  const {rows,focus,busy}=ui.castDraft;
+  const row=rows.find(item=>item.face===focus);if(!row||busy)return;
+  row[field]=value;
+  if(field==='personality')renderCastVoice();
+  if(field==='bio')$('castRemaining').textContent=value.length+' / 160';
+  if(field==='name'){
+    const tile=Array.from($('castGrid').querySelectorAll('button')).find(button=>button.dataset.face===focus);
+    if(tile)tile.title=tile.children[1].textContent=value||castFace(focus).name;
+    renderCastOrder();
+  }
+}
+function openWorkerCast() {
+  const rows=(ui.workerCast||[]).map(row=>({...row}));
+  ui.castDraft={rows,style:ui.faceStyle||'',focus:rows[0]?.face||FACES.find(face=>face.id!==ui.pmFace).id};
+  $('castStyle').value=ui.faceStyle||'auto';$('castAnime').disabled=ui.faceAnime!==true;
+  $('castSearch').value='';$('castFilter').value='';
+  renderCastGrid();renderCastEditor();renderCastOrder();
+  $('workerCastDialog').showModal();
+  $('castGrid').scrollTop=0;$('castSearch').focus();
+}
+async function commitWorkerCast() {
+  const draft=ui.castDraft;if(!draft||draft.busy)return;
+  draft.busy=true;
+  const rows=draft.rows.map(row=>({...row,name:row.name.trim(),bio:row.bio.trim()}));
+  const dialog=$('workerCastDialog');
+  for(const node of dialog.querySelectorAll('section,header,footer'))node.inert=true;
+  $('castStatus').textContent='保存しています…';
+  const saved=await saveFacePreferences(rows,draft.style);
+  for(const node of dialog.querySelectorAll('section,header,footer'))node.inert=false;
+  draft.busy=false;
+  if(!saved){$('castStatus').textContent='保存できませんでした。入力内容と接続を確認してください。';$('castSave').focus();return;}
+  const styleChanged=ui.faceStyle!==draft.style;
+  ui.faceStyle=draft.style;$('faceStyleSelect').value=ui.faceStyle||'auto';
+  ui.workerCast=Array.isArray(saved.worker_cast)?saved.worker_cast:rows;fillPmFaceChoices();renderCastSummary();
+  if(styleChanged)renderRun();
+  dialog.close();schedulePreflight();
+}
+function bindWorkerCast() {
+  const dialog=$('workerCastDialog');
+  if(!dialog?.showModal||!$('openWorkerCast'))return;
+  $('openWorkerCast').addEventListener('click',openWorkerCast);
+  $('castPersonality').replaceChildren();
+  for(const [value,[name]] of Object.entries(CAST_VOICES)){
+    const option=element('option','',name);option.value=value;$('castPersonality').appendChild(option);
+  }
+  $('castStyle').addEventListener('change',event=>{
+    ui.castDraft.style=faceStyles().includes(event.target.value)?event.target.value:'';
+    renderCastGrid();renderCastEditor();renderCastOrder();
+  });
+  $('castSearch').addEventListener('input',filterCast);
+  $('castFilter').addEventListener('change',filterCast);
+  $('castGrid').addEventListener('keydown',event=>{
+    if(event.isComposing||!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(event.key))return;
+    const cells=Array.from($('castGrid').querySelectorAll('button')),index=cells.indexOf(event.target);
+    if(index<0)return;
+    const columns=cells.filter(node=>node.offsetTop===cells[0].offsetTop).length;
+    const move={ArrowLeft:-1,ArrowRight:1,ArrowUp:-columns,ArrowDown:columns}[event.key];
+    event.preventDefault();cells[index+move]?.focus();
+  });
+  $('castName').addEventListener('input',event=>editCastField('name',event.target.value));
+  $('castBio').addEventListener('input',event=>editCastField('bio',event.target.value));
+  $('castPersonality').addEventListener('change',event=>editCastField('personality',event.target.value));
+  $('castToggle').addEventListener('click',()=>changeCast('toggle'));
+  $('castEarlier').addEventListener('click',()=>changeCast(-1));
+  $('castLater').addEventListener('click',()=>changeCast(1));
+  $('castReset').addEventListener('click',()=>changeCast('reset'));
+  $('castSave').addEventListener('click',commitWorkerCast);
+  $('castCancel').addEventListener('click',()=>dialog.close());
+  dialog.addEventListener('cancel',event=>{if(ui.castDraft?.busy)event.preventDefault();});
+  dialog.addEventListener('close',()=>{ui.castDraft=null;});
+  $('conversationFace').addEventListener('click',openWorkerProfile);
+  $('closeWorkerProfile').addEventListener('click',()=>$('workerProfileDialog').close());
+}
+
 function retainedTeamEvents(run) {
   if(!run||(ui.compactState&&ui.loadedEventsRun!==run.id))return [];
   return ui.state.events.filter(event=>event.run_id===run.id).slice(-100);
@@ -2206,7 +2434,7 @@ function renderNetworkPreview() {
   if($('networkPreviewMonitor'))$('networkPreviewMonitor').textContent=agentMonitorText(agent);
   if(!agent){for(const id of ['networkPreviewTitle','networkPreviewState','networkPreviewRole','networkPreviewAssignment','networkPreviewLatest','networkPreviewCounts','networkPreviewError','networkPreviewMode'])$(id).textContent='';$('networkPreviewError').hidden=true;return;}
   const activity=agent.activity||{},latest=activity.latest_log,count=value=>Number.isSafeInteger(value)&&value>=0?String(value):'未取得';
-  $('networkPreviewTitle').textContent=agent.name||agent.id;
+  $('networkPreviewTitle').textContent=workerDisplayName(agent);
   $('networkPreviewState').textContent=stateLabel(agent);
   if($('networkPreviewState').dataset)$('networkPreviewState').dataset.crewState=crewStateKey(agent);
   $('networkPreviewRole').textContent=`${independentReviewer(agent)||agentHierarchy(agent)?agentRoleLabel(agent):agent.parent_id?'作業者':'PM'}${agent.role?` · ${agent.role}`:''}${archivedAgent(agent)?' · 保存履歴':''}`;
@@ -2468,8 +2696,8 @@ function renderTeamMap(agents) {
     const node=ui.networkNodes.get(agent.id);if(!node)continue;
     const displayed=displayStatus(agent),status=Object.hasOwn(STATUS_LABELS,displayed)?displayed:'unknown',hierarchy=agentHierarchy(agent);
     node.button.className=`network-node ${status}${needsHuman(agent)?' human-input':''}${agent.id===ui.selectedAgent?' selected':''}`;
-    node.button.setAttribute('aria-label',`${agent.name||agent.id} · ${stateLabel(agent)}${independentReviewer(agent)?' · 独立レビュワー':hierarchy?` · ${agentRoleLabel(agent)} · 深さ ${hierarchy.depth}`:''} · クリックまたは Enter で詳細を固定`);
-    node.name.textContent=agent.name||agent.id;node.state.textContent=stateLabel(agent);
+    node.button.setAttribute('aria-label',`${workerDisplayName(agent)} · ${stateLabel(agent)}${independentReviewer(agent)?' · 独立レビュワー':hierarchy?` · ${agentRoleLabel(agent)} · 深さ ${hierarchy.depth}`:''} · クリックまたは Enter で詳細を固定`);
+    node.name.textContent=workerDisplayName(agent);node.state.textContent=stateLabel(agent);
     const crew=crewStateKey(agent);node.button.dataset.crewState=crew;if(node.glyph)node.glyph.textContent=CREW_STATES[crew].glyph;
     node.monogram.textContent=monogram;
     node.role.textContent=agentRoleTag(agent);
@@ -2504,7 +2732,7 @@ function renderTeamMap(agents) {
 function renderAgentTabs(agents) {
   const signature=JSON.stringify([ui.selectedAgent,agents.map(agent=>[agent.id,agent.name,agent.role,agent.parent_id,agent.kind])]);if(signature===ui.tabsSignature)return;ui.tabsSignature=signature;
   const tabs=$('agentTabs');tabs.replaceChildren();
-  agents.forEach(agent=>{const button=element('button','agent-tab'+(agent.id===ui.selectedAgent?' active':''),`${independentReviewer(agent)?'◇':!agent.parent_id?'◉':'○'} ${agent.name||agent.id}`);button.type='button';button.dataset.focusKey=`tab:${agent.id}`;button.setAttribute('aria-pressed',String(agent.id===ui.selectedAgent));button.addEventListener('click',()=>selectAgent(agent.id));tabs.appendChild(button);});
+  agents.forEach(agent=>{const button=element('button','agent-tab'+(agent.id===ui.selectedAgent?' active':''),`${independentReviewer(agent)?'◇':!agent.parent_id?'◉':'○'} ${workerDisplayName(agent)}`);button.type='button';button.dataset.focusKey=`tab:${agent.id}`;button.setAttribute('aria-pressed',String(agent.id===ui.selectedAgent));button.addEventListener('click',()=>selectAgent(agent.id));tabs.appendChild(button);});
 }
 function saveAgentDraft(event) {
   if(!ui.selectedAgent)return;
@@ -2625,7 +2853,7 @@ function renderAgents(agents) {
     chips.append(role,model);if(agent.read_only_worker===true&&!archivedAgent(agent))chips.append(readOnlyChip());
     const focus=needsHuman(agent)&&agent.question?agent.question:crew==='error'&&agent.last_error?agent.last_error:'';
     const task=element('span','agent-task',agent.assignment||agent.question||agent.last_error||(independentReviewer(agent)?'独立した成果レビューを担当':!agent.parent_id?'チームの作業を管理':'割り当てられた作業を担当'));
-    card.append(top,element('span','agent-name',agent.name||agent.id),chips,task);
+    card.append(top,element('span','agent-name',workerDisplayName(agent)),chips,task);
     if(focus&&focus!==agent.assignment&&agent.assignment){const alert=element('span','agent-alert');alert.dataset.crewState=crew;alert.textContent=focus;card.appendChild(alert);}
     const telemetry=crewTokens(agent);if(telemetry)card.appendChild(element('span','agent-telemetry',telemetry));
     const dependency=workerDependencyLabel(agent);if(dependency){const node=element('span','agent-dependencies',dependency);node.title=dependency;card.appendChild(node);}
@@ -3040,7 +3268,7 @@ function renderConversation(agent) {
   const detailMessage=loading?(ui.detailError?'詳細を取得できませんでした。接続を確認しながら再試行しています。':'選択したエージェントのログと成果を読み込み中…'):'';
   if(detailStatus.textContent!==detailMessage)detailStatus.textContent=detailMessage;
   $('conversationLog').setAttribute('aria-busy',String(loading));$('resultsPanel').setAttribute('aria-busy',String(loading));
-  $('conversationTitle').textContent=agent?(agent.name||agent.id):'作業ログ';
+  $('conversationTitle').textContent=agent?workerDisplayName(agent):'作業ログ';
   const faceHolder=$('conversationFace'),faceKey=agent?`${agent.run_id}:${agent.id}:${faceStyle(agent.run_id)}`:'';
   if(faceHolder.dataset.agent!==faceKey){const face=agent?agentFace(agent):null;faceHolder.dataset.agent=faceKey;faceHolder.replaceChildren(...(face?[agentFaceSvg(agent)]:[]));faceHolder.title=face?face.name:'';faceHolder.hidden=!face;}
   $('conversationMeta').textContent=agent?`${agentRoleLabel(agent)} · ${agent.profile_id} · 応答 ${agent.turns||0} 回`:'';
@@ -3393,7 +3621,7 @@ function renderCoordinationMonitor(run,agents) {
   for(const agent of agents) {
     const text=agentMonitorText(agent);if(!text)continue;
     const card=element('button','monitor-agent');card.type='button';card.dataset.focusKey=`monitor-agent:${run.id}:${agent.id}`;
-    card.append(agentFaceSvg(agent),element('strong','',agent.name||agent.id),element('span','',text));card.addEventListener('click',()=>selectAgent(agent.id));crew.appendChild(card);
+    card.append(agentFaceSvg(agent),element('strong','',workerDisplayName(agent)),element('span','',text));card.addEventListener('click',()=>selectAgent(agent.id));crew.appendChild(card);
   }
   content.appendChild(crew);
   const mail=$('mailLifecycleList');mail.replaceChildren();
@@ -3505,16 +3733,21 @@ async function initialize() {
   initializeLayout();
   $('progressView').addEventListener('click',()=>setCockpitView('progress'));
   // The manner the faces are drawn in, for as long as this page is open: one of the three, or whatever goes with each piece of work.
-  $('faceStyleSelect').addEventListener('change',event=>{ui.faceStyle=faceStyles().includes(event.target.value)?event.target.value:'';renderRun();void saveFacePreferences();});
+  $('faceStyleSelect').addEventListener('change',event=>{ui.faceStyle=faceStyles().includes(event.target.value)?event.target.value:'';renderCastSummary();renderRun();void saveFacePreferences();});
   // The anime pictures are used only while this is ticked (it starts unticked): then they join the manners that go with
   // each piece of work, and can be chosen. Unticked again, a choice of anime goes back to "whatever goes with the work".
   fillPmFaceChoices();
-  $('pmFaceSelect')?.addEventListener('change',event=>{ui.pmFace=FACES.some(face=>face.id===event.target.value)?event.target.value:'';void saveFacePreferences();});
+  bindWorkerCast();
+  $('pmFaceSelect')?.addEventListener('change',event=>{
+    if(ui.workerCast?.some(row=>row.face===event.target.value)){event.target.value=ui.pmFace||'';return;}
+    ui.pmFace=FACES.some(face=>face.id===event.target.value)?event.target.value:'';
+    schedulePreflight();void saveFacePreferences();
+  });
   $('faceAnimeAllow').addEventListener('change',event=>{
     ui.faceAnime=event.target.checked===true;const select=$('faceStyleSelect'),anime=select.querySelector('option[value="anime"]');
     if(anime)anime.disabled=!ui.faceAnime;
     if(!ui.faceAnime&&(ui.faceStyle==='anime'||select.value==='anime')){ui.faceStyle='';select.value='auto';}
-    renderRun();void saveFacePreferences();
+    renderCastSummary();renderRun();void saveFacePreferences();
   });
   $('networkView').addEventListener('click',()=>setCockpitView('network'));
   $('networkOpenWindow')?.addEventListener('click',openNetworkWindow);
