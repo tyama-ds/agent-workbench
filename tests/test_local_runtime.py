@@ -142,7 +142,8 @@ async def test_json_reply_path_never_replays():
     assert caught.value.streamed is False and len(requests) == 1
 
 
-async def test_copilot_bridge_is_not_streamed_scaled_or_replayed(monkeypatch):
+async def test_copilot_bridge_rechecks_unscaled_non_streamed_timeouts(monkeypatch):
+    monkeypatch.setattr(providers, 'COPILOT_RETRY_DELAYS', (0, 0, 0))
     monkeypatch.setattr(providers, 'LOCAL_PREFILL_TOKENS_PER_TIMEOUT', 1)  # Would allow minutes if applied.
     requests, release = [], asyncio.Event()
 
@@ -154,12 +155,14 @@ async def test_copilot_bridge_is_not_streamed_scaled_or_replayed(monkeypatch):
         profile = local(url, 0.4, id='copilot-agent', _copilot_agent=True)
         started = asyncio.get_running_loop().time()
         try:
-            with pytest.raises(ProviderTimeoutError, match='no automatic retry') as caught:
-                await ProviderClient().complete(profile, LONG_PROMPT, [], '', {'local': {'max_retries': 3}})
+            with pytest.raises(ProviderTimeoutError, match='3 回送り直し') as caught:
+                await ProviderClient().complete(profile, LONG_PROMPT, [], '', {'local': {'max_retries': 0}},
+                                                conversation_id='long/timeout')
         finally:
             release.set()
-        assert asyncio.get_running_loop().time() - started < 3
-    assert caught.value.streamed is False and len(requests) == 1 and requests[0]['stream'] is False
+        assert asyncio.get_running_loop().time() - started < 6
+    assert caught.value.streamed is False and requests[0]['stream'] is False
+    assert len(requests) == 4 and all(body == requests[0] for body in requests)
 
 
 async def test_stream_size_limit_still_applies(monkeypatch):
