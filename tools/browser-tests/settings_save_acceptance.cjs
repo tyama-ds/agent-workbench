@@ -347,6 +347,8 @@ async function settingsSaveAcceptance({page,context,origin,providerUrl,providerR
     await newTask(focusedDraft);
     const retainedWorker=page.locator('#workerProfiles input[value="local"]');
     await page.locator('#maxWorkers').focus();await page.keyboard.press('Tab');
+    assert.equal(await page.locator('#openWorkerCast').evaluate(node=>node===document.activeElement),true,'Native Tab reaches the worker picker after the worker limit');
+    await page.keyboard.press('Tab');
     assert.equal(await page.locator('#additionalPMSettings > summary').evaluate(node=>node===document.activeElement),true,'Native Tab reaches optional PM disclosure before worker choices');
     assert.equal(await page.locator('#additionalPMSettings').evaluate(node=>node.open),false,'The default single-PM scenario keeps additional PM controls collapsed');
     assert.equal(await page.locator('#adaptiveTeam').isChecked(),false,'The retained-worker focus scenario remains in manual mode');
@@ -385,6 +387,8 @@ async function settingsSaveAcceptance({page,context,origin,providerUrl,providerR
     const removedWorker=page.locator('#workerProfiles input[value="focus-removed"]');
     assert.equal(await removedWorker.isChecked(),false);
     await page.locator('#maxWorkers').focus();await page.keyboard.press('Tab');
+    assert.equal(await page.locator('#openWorkerCast').evaluate(node=>node===document.activeElement),true,'Native Tab reaches the worker picker after the worker limit');
+    await page.keyboard.press('Tab');
     assert.equal(await page.locator('#additionalPMSettings > summary').evaluate(node=>node===document.activeElement),true,'Native Tab preserves the optional PM disclosure before worker choices');
     assert.equal(await page.locator('#additionalPMSettings').evaluate(node=>node.open),false);
     assert.equal(await page.locator('#adaptiveTeam').isChecked(),false,'The removed-worker focus scenario remains in manual mode');
