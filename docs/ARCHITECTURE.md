@@ -475,6 +475,29 @@ strip. The callback rechecks current DOM membership and modal state; it never
 changes focus/selection or uses a captured old card. Polling and delayed detail
 responses do not schedule this keyboard-only reveal.
 
+## Checking an ambiguous start or message (0.1.1.dev110)
+
+The browser gives each new start or human message a UUID in
+`X-Workbench-Operation`. A lost acknowledgement leaves a read-only lookup
+button next to the affected draft. Its authenticated GET must match the
+server instance, operation, kind and, for messages, the run and agent.
+The UI also verifies the question, selection and draft generation before
+clearing text. Ordinary polling never supplies a receipt or replays a POST.
+A manual repeat of the unchanged pending draft uses its existing UUID.
+Editing, refreshing, opening another tab or restarting the server starts a
+different scope. A subsequent intentional send after confirmation is new.
+
+The server claims the operation synchronously before awaiting the engine.
+A per-instance ledger retains the request fingerprint, state and accepted
+target IDs. It never stores the request or response body. A repeated
+successful POST returns a minimal acknowledgement. Different input, a
+pending submission, or an uncertain outcome cannot invoke the engine again.
+A lookup of an unregistered UUID is inconclusive since it can race the POST.
+At 16,384 records new keyed operations fail closed without evicting old IDs.
+Authentication, origin, server instance and ordinary engine admission checks
+remain in force. Legacy callers without the header keep the original contract.
+The model-facing bridge retry mechanism is independent of these receipts.
+
 ## Explicit message acknowledgement (0.1.1.dev29)
 
 `POST /api/agents/{id}/message` returns `{ok:true}` after the engine rechecks
@@ -495,8 +518,7 @@ unique receipt for this attempt; identical messages can be sent separately.
 
 Selection and draft epochs still reject older A → B → A and edit/restore
 callbacks. A pending request keeps the existing one-flight lock and captured
-target/body. No automatic retry, new endpoint, scheduler, persistent attempt
-state or idempotency claim is added. Transport and server errors keep their
+target/body. This original contract predates the optional, in-memory operation receipts above. Transport and server errors keep their
 existing classification and preserve drafts.
 
 Tests separate response parsing, deferred callback ownership, and a real HTTP

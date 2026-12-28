@@ -5,7 +5,7 @@ const {randomUUID} = require('node:crypto');
 
 async function messageReceiptAcceptance({context,origin,providerRequests,report}) {
   const providerBefore=structuredClone(providerRequests),externalBefore=[...report.externalRequests];
-  const pending=new Set(),handlers=new Set(),posts=[],texts=[];
+  const pending=new Set(),handlers=new Set(),posts=[],texts=[],lookups=[];
   const runTask='[SYNTHETIC] Strict message receipts '+randomUUID()+'.';
   let page,originalConfig,restoreNeeded=false,runId,source,other,upstreamPosts=0,failed=false;
   let observedInstance=null;
@@ -98,6 +98,8 @@ async function messageReceiptAcceptance({context,origin,providerRequests,report}
     const url=new URL(request.url());
     if(url.origin===origin&&/^\/api\/agents\/[^/]+\/message$/.test(url.pathname)&&request.method()==='POST')
       posts.push({path:url.pathname,body:request.postDataJSON()});
+    if(url.origin===origin&&url.pathname.startsWith('/api/operations/'))
+      lookups.push({method:request.method(),url:request.url()});
   };
   const holdMessage=async text=>{
     const url=origin+'/api/agents/'+encodeURIComponent(source.id)+'/message';
@@ -184,6 +186,10 @@ async function messageReceiptAcceptance({context,origin,providerRequests,report}
     await poll();await select(other);
     let otherText='  [SYNTHETIC] Other owner input '+randomUUID()+'\n  ';
     await page.locator('#messageInput').fill(otherText);
+    const checkReceipt=page.locator('#checkMessageReceipt');
+    assert.equal(await checkReceipt.count(),1);
+    assert(await checkReceipt.isHidden(),'An untouched draft has no receipt to look up');
+    let lost;
     const scenarios=[
       {name:'accepted-unchanged',mode:'accepted'},
       {name:'empty-unchanged',mode:'empty'},
@@ -199,6 +205,14 @@ async function messageReceiptAcceptance({context,origin,providerRequests,report}
       texts.push(text);await page.locator('#messageInput').fill(text);await assertPresence(true,otherText);
       const before=await api('/api/state'),revision=before.agents.find(agent=>agent.id===source.id).result_revision;
       const browserBefore=posts.length,upstreamBefore=upstreamPosts,entry=await holdMessage(text);
+      if(scenario.mode==='abort'){
+        const headers=entry.route.request().headers();
+        const id=headers['x-workbench-operation'],instance=headers['x-workbench-instance'];
+        assert.match(id,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+        assert.equal(instance,observedInstance);
+        lost={id,instance,text,revision};
+        assert(await checkReceipt.isHidden(),'A pending POST is not yet an unknown receipt');
+      }
       await acceptedState(text,revision);
       assert.equal(await page.locator('#sendMessage').isDisabled(),true,'One message owns the pending native submit control');
       // Native duplicate activation while delivery is held must not dispatch a
@@ -240,6 +254,7 @@ async function messageReceiptAcceptance({context,origin,providerRequests,report}
         assert.match(await page.locator('#messageStatus').textContent(),/作業ログを確認/);
         assert.doesNotMatch(await page.locator('#messageStatus').textContent(),/送信しました/);
         assert.equal(await page.locator('#messageStatus').evaluate(node=>node.classList.contains('error')),true);
+        if(scenario.mode==='abort')assert(await checkReceipt.isVisible(),'Lost delivery offers an explicit lookup');
       }
       const settledView=await view();await poll(2);
       assert.deepEqual(await view(),settledView,'Two later existing polls cannot clear or relabel a settled composer');
@@ -257,6 +272,34 @@ async function messageReceiptAcceptance({context,origin,providerRequests,report}
         'Owner round trip preserves the receipt-dependent draft result');
       report.checks.push('message-receipt: '+scenario.name+'; one real HTTP 200/{ok:true} upstream acceptance, one native browser POST, exact single source user log; receipt/draft/feedback ownership and neutral input presence survive existing polls without retry');
     }
+    // Only after checking the unchanged draft through the original owner round
+    // trip, ask the real server about that POST. The read is never intercepted.
+    assert(lost);
+    assert.deepEqual(lookups,[],'Polling and navigation never request a receipt on their own');
+    assert.equal(await page.locator('#messageInput').inputValue(),lost.text);
+    assert(await checkReceipt.isVisible()&&await checkReceipt.isEnabled());
+    const lookupUrl=origin+'/api/operations/'+lost.id;
+    const [receipt]=await Promise.all([
+      page.waitForResponse(response=>response.url()===lookupUrl&&response.request().method()==='GET'),
+      checkReceipt.click(),
+    ]);
+    assert.equal(receipt.status(),200);
+    assert.equal(receipt.request().headers()['x-workbench-instance'],lost.instance);
+    assert.deepEqual(await receipt.json(),{ok:true,status:'accepted',operation_id:lost.id,
+      instance_id:lost.instance,kind:'message',agent_id:source.id,run_id:runId});
+    await page.waitForFunction(()=>document.querySelector('#messageStatus').textContent.includes('受付済み')&&
+      document.querySelector('#messageInput').value===''&&document.querySelector('#checkMessageReceipt').hidden);
+    await poll();
+    const confirmed=await view();
+    assert.match(confirmed.status,/受付済み/);assert(!confirmed.hidden&&!confirmed.error);
+    assert.equal(confirmed.draft,'');assert(await checkReceipt.isHidden());
+    assert.deepEqual(await owner(),{run:'run:'+runId,agent:'tab:'+source.id});
+    await acceptedState(lost.text,lost.revision);await visibleLog(lost.text);await assertPresence(false,otherText);
+    await select(other);assert.equal(await page.locator('#messageInput').inputValue(),otherText);
+    assert(await checkReceipt.isHidden());
+    await select(source);assert.equal(await page.locator('#messageInput').inputValue(),'');
+    assert(await checkReceipt.isHidden());
+    assert.deepEqual(lookups,[{method:'GET',url:lookupUrl}]);
     assert.equal(posts.length,scenarios.length);assert.equal(upstreamPosts,scenarios.length);
     assert.deepEqual(posts,texts.map(text=>({path:'/api/agents/'+source.id+'/message',body:{text}})));
     const final=await api('/api/state'),finalSource=final.agents.find(agent=>agent.id===source.id);
@@ -264,6 +307,7 @@ async function messageReceiptAcceptance({context,origin,providerRequests,report}
       'The real worker consumed exactly the six distinct original messages, in order');
     assert.equal(finalSource.result_revision,source.result_revision+scenarios.length);
     assert.equal(finalSource.turns,source.turns+scenarios.length);
+    report.checks.push('message-receipt: one explicit same-instance GET confirmed the lost POST by UUID and cleared only its unchanged owner draft without another POST');
     assert.deepEqual(providerRequests,providerBefore,'Receipt acceptance never invokes a provider endpoint');
     assert.deepEqual(report.externalRequests,externalBefore);assert.equal(pending.size,0);
     assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);

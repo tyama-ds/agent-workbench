@@ -520,6 +520,7 @@ body{background:var(--cp-bg)}
 .team-map[data-mail-view=record] .network-mail-count.single{opacity:0}
 .team-map.motion-off .network-mail-track{animation:none!important}
 /* The roster uses the bundled artwork. Portraits stay below its native 256 px. */
+.receipt-check{margin:5px 0;max-width:100%;white-space:normal;color:#ffd591;border-color:#876943;justify-self:start}
 .cast-summary,.cast-head,.cast-tools,.cast-order-head,.cast-chips,.cast-chip,.cast-order{display:flex;align-items:center;gap:10px}
 .cast-summary{margin:14px 0;padding:14px 16px;justify-content:space-between;border:1px solid #3c4149;border-radius:10px;background:#191d23}
 .cast-summary>div{min-width:0}.cast-summary button,.cast-chip{flex:none}
