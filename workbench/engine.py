@@ -156,6 +156,7 @@ PROVIDER_FATAL_HINTS = {
 # The managed Copilot bridge says why it could not answer with a short word (its error.code). Its message stays
 # withheld like every provider's, so the screen had only "503"; the reason was in a console nobody sees.
 COPILOT_BRIDGE_HINTS = {
+    'security_check_required': 'Copilot 用の Edge で本人確認を完了してください',
     'sign_in_required': 'Copilot のサインインが必要です。Copilot 用に開いている Edge のウインドウでサインインしてください'
                         '（ウインドウごとに 1 回）',
     'not_chat_page': 'Copilot 用の Edge のウインドウが、Copilot のチャット画面を開いていません。ウインドウを確かめ、'
@@ -2854,9 +2855,9 @@ class Engine(TurnWorkMixin, VerificationMixin, PdfToolMixin, WorkerRecoveryMixin
                                 redispatch = True
                                 break
                             if copilot_bridge_profile(profile):
-                                # Even on a 502 or connection loss the page may
-                                # have accepted the post. Do not replay it via
-                                # outage recovery, fallback or an image retry.
+                                # Only the provider may recheck an identical
+                                # pending submission. Never dispatch it again
+                                # through outage recovery, fallback or image retry.
                                 exc.display = self._provider_failure_text(profile, exc)
                                 raise
                             if (profile.get('_images') and not exc.retryable and not isinstance(exc, ProviderTimeoutError)

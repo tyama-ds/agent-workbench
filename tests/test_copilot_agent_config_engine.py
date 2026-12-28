@@ -60,6 +60,28 @@ def test_old_settings_migrate_off_without_touching_saved_bytes(tmp_path):
     assert effective_profiles(settings.value) == old['providers']
 
 
+def test_old_copilot_settings_receive_independent_timeout_without_rewriting_file(tmp_path):
+    old = copy.deepcopy(DEFAULT)
+    old['copilot_agent']['enabled'] = True
+    del old['copilot_agent']['request_timeout_seconds']
+    old['local']['request_timeout_seconds'] = 55
+    path = tmp_path / 'settings.json'
+    path.write_text(json.dumps(old), encoding='utf-8')
+    before = path.read_bytes()
+    settings = Settings(tmp_path)
+    assert settings.value['copilot_agent']['request_timeout_seconds'] == 900
+    assert effective_profiles(settings.value)[0]['request_timeout_seconds'] == 900
+    assert effective_profiles(old)[0]['request_timeout_seconds'] == 900
+    assert settings.value['local']['request_timeout_seconds'] == 55
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize('timeout', [4, 1801, True, '900', None, float('nan'), float('inf')])
+def test_copilot_request_timeout_rejects_invalid_values(timeout):
+    with pytest.raises(ValueError, match=r'copilot_agent\.request_timeout_seconds'):
+        validate_settings({'copilot_agent': {'request_timeout_seconds': timeout}})
+
+
 @pytest.mark.parametrize('change', [
     {'enabled': 'true'}, {'enabled': 1}, {'model': ''}, {'model': 'copilot\n'},
     {'model': 'co\tpilot'}, {'model': 'copilot\x7f'}, {'startup_timeout_seconds': True},
@@ -241,7 +263,8 @@ async def test_toggle_cancels_startup_then_reconciles_off_once(tmp_path):
     assert engine.copilot_bridge.closed is True
 
 
-async def test_managed_bridge_keeps_queue_timeout_and_conversation_but_no_gpu_or_retry():
+@pytest.mark.parametrize('timeout', [5, 900, 1800])
+async def test_managed_bridge_uses_own_request_timeout_and_keeps_local_queue_timeout(timeout):
     admissions, requests = [], []
 
     class Gate:
@@ -250,15 +273,17 @@ async def test_managed_bridge_keeps_queue_timeout_and_conversation_but_no_gpu_or
             admissions.append(config)
             yield {}
 
-    gate = Gate()
-    client = ProviderClient(gate, copilot_gate=gate)
+    client = ProviderClient(Gate(), copilot_gate=Gate())
     async def post(endpoint, body, headers, timeout, proxy):
         requests.append((endpoint, body, headers, timeout, proxy))
         raise ProviderError('Busy', status=503, retryable=True)
     client._post = post
     local = {'gpu_guard_enabled': True, 'max_retries': 3, 'max_concurrent_requests': 1,
              'queue_timeout_seconds': 44, 'request_timeout_seconds': 55}
-    profile = effective_profiles(validate_settings({'copilot_agent': {'enabled': True}}))[0]
+    settings = validate_settings({'copilot_agent': {'enabled': True, 'request_timeout_seconds': timeout},
+                                  'local': {'request_timeout_seconds': 55}})
+    profile = effective_profiles(settings)[0]
+    assert profile['request_timeout_seconds'] == timeout
     with pytest.raises(ProviderError, match='Busy'):
         await client.complete(profile, [{'role': 'user', 'content': 'fixture'}], [], 'fixture',
                               {'local': local}, conversation_id='run/agent')
@@ -271,11 +296,14 @@ async def test_managed_bridge_keeps_queue_timeout_and_conversation_but_no_gpu_or
     assert requests[0][2]['X-Bridge-Warmup'] == '1'
     # ... and to add no format of its own: the exchange rules are in the system text of the request.
     assert requests[0][2]['X-Bridge-Format'] == 'own'
-    assert requests[0][3] == 55 and requests[0][4] is None
+    assert requests[0][3] == timeout and requests[0][4] is None
+    assert local['request_timeout_seconds'] == 55
     legacy = {key: value for key, value in profile.items() if key != '_copilot_agent'}
+    legacy['request_timeout_seconds'] = 180
     with pytest.raises(ProviderError, match='Busy'):
         await client.complete(legacy, [{'role': 'user', 'content': 'fixture'}], [], 'fixture',
                               {'local': {**local, 'max_retries': 0}})
     assert admissions[-1]['gpu_guard_enabled'] is True
+    assert requests[-1][3] == 55
     # An ordinary Local profile: no such requests are made of its server.
     assert 'X-Bridge-Warmup' not in requests[-1][2] and 'X-Bridge-Format' not in requests[-1][2]

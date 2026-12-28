@@ -5,7 +5,7 @@
     "lifecycle": "Saved ON starts/reuses the existing copilot-bridge in the background; OFF and app shutdown stop only the process tree AWB owns. Borrowed bridges are never stopped. Managed starts use a dedicated Edge profile and disable bridge transcript logging. No installation/download or inference is performed to check readiness.",
     "status": "GET config and state include copilot_agent_status with enabled,state,ready,owned,message. ready identifies HTTP health/status/model responses only, not continuing login, inference, tools or content correctness.",
     "api": "Authenticated GET /api/copilot-agent-status is read-only. POST /api/copilot-agent-start requires exact config_revision, saved ON and no active teams; requests while starting/ready do not launch duplicates. Errors may be retried explicitly.",
-    "destination": "This bridge operates the signed-in M365 Copilot UI, not an official Copilot API. Task/conversation/tool content is sent to that account. Existing limits and tool permissions remain; the virtual profile uses a separate Copilot concurrency gate with the Local queue/request timing settings, skips unrelated local GPU checks, and does not automatically retry failed HTTP requests. Managed Copilot requests with tools use copilot-json-v1 text envelopes, with the action schema and external AWB execution rules in the same measured request. Wire tools are empty. Full-batch validation precedes canonical call conversion; malformed/mixed/native responses are rejected. No-tools summaries and ordinary providers keep their native protocol. Bridge-internal UI retries are outside the AWB HTTP retry policy."
+    "destination": "This bridge operates the signed-in M365 Copilot UI, not an official Copilot API. Task/conversation/tool content is sent to that account. Existing limits and tool permissions remain; the virtual profile uses a separate Copilot concurrency gate with Local queue timing and its own request timeout (5–1800 seconds, default 900). It skips local GPU checks. Only provider timeouts and HTTP 422 error.code submission_uncertain, reply_unconfirmed, conversation_unavailable or duplicate_in_progress allow an identical bridge request after 30, 60 and 90 seconds. HTTP 429 usage_limit is terminal. Managed Copilot requests with tools use copilot-json-v1 text envelopes, with the action schema and external AWB execution rules in the same measured request. Wire tools are empty. Full-batch validation precedes canonical call conversion; malformed/mixed/native responses are rejected. No-tools summaries and ordinary providers keep their native protocol. Bridge-internal UI retries are outside the AWB HTTP retry policy."
   },
   "config": {
     "version": 1,
@@ -57,6 +57,7 @@
       "base_url": "http://127.0.0.1:8800/v1",
       "model": "copilot",
       "startup_timeout_seconds": 600,
+      "request_timeout_seconds": 900,
       "max_concurrent_requests": 1
     },
     "orchestration": {
@@ -333,7 +334,7 @@
   },
   "provider_concurrency": {
     "local": "local.max_concurrent_requests bounds aggregate ordinary Local requests across teams. Worker count and conversation identity are separate.",
-    "copilot": "copilot_agent.max_concurrent_requests bounds managed Copilot requests across teams in a separate ResourceGate, using the existing Local queue/request timing settings with GPU checks and automatic retry disabled. X-Conversation-Id remains unique per run/agent. Effective parallelism also depends on the bridge window pool and upstream service; changing this setting does not create bridge windows or bypass service limits. Existing saved configs receive default 1 in memory without a file write.",
+    "copilot": "copilot_agent.max_concurrent_requests bounds managed Copilot requests across teams in a separate ResourceGate, using Local queue timing and copilot_agent.request_timeout_seconds with GPU checks disabled. Identical pending requests get up to three independent retry_wait intervals outside the gate and within the run deadline. X-Conversation-Id remains unique per run/agent. Effective parallelism also depends on the bridge window pool and upstream service; changing this setting does not create bridge windows or bypass service limits. Existing saved configs receive default 1 in memory without a file write.",
     "cloud": "OpenAI and Anthropic requests already carry each agent's independent message history and may be in flight concurrently. Shared run budgets, provider timeouts and service-side limits still apply."
   },
   "team_mail": {

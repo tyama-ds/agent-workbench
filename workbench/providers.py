@@ -34,6 +34,12 @@ MAX_TOOL_ARGUMENT_BYTES = 256 * 1024
 # are what a proxy in front of the provider answers when the provider did not
 # (real-machine case: one HTTP 520 stopped an agent, and with it the run).
 RETRYABLE_STATUSES = frozenset({408, 425, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524, 529})
+# The same conversation and content let bridge 0.1.10 recover a pending
+# reply. The final check is after the default 120-second pending hold.
+COPILOT_RETRY_DELAYS = (30, 60, 90)
+COPILOT_PENDING_CODES = frozenset({
+    'submission_uncertain', 'reply_unconfirmed', 'conversation_unavailable', 'duplicate_in_progress',
+})
 # Cloud profiles cannot carry retry keys, so they need a built-in default.
 # One transient 429/5xx must not permanently stop an agent.
 CLOUD_DEFAULT_RETRIES = 3
@@ -139,9 +145,16 @@ def clean_error_code(value) -> str:
     return value if _ERROR_CODE.match(value) else ""
 
 
-def error_code(body: bytes) -> str:
-    """error.code (or error.type) of a bounded JSON error body, as a short token; nothing else of the body."""
+def error_code(body: bytes, *, bridge=False) -> str:
+    """A bounded code only. Bridge recovery never falls back to error.type."""
     try:
+        if bridge:
+            # Only an explicit error.code can authorize a bridge replay.
+            # Reject ambiguous JSON and do not infer it from type or message.
+            value = strict_json(body[:ERROR_BODY_PEEK_BYTES])
+            error = value.get('error') if isinstance(value, dict) else None
+            code = error.get('code') if isinstance(error, dict) else None
+            return code if isinstance(code, str) and clean_error_code(code) == code else ''
         value = json.loads(body[:ERROR_BODY_PEEK_BYTES].decode("utf-8", "replace"))
     except (ValueError, RecursionError):
         return ""
@@ -211,7 +224,7 @@ class ProviderTimeoutError(ProviderError):
     ``streamed`` is true only when the request asked for a stream and no JSON
     (non-streamed) reply had started: closing such a request cancels generation
     on llama.cpp, vLLM and the cloud APIs, so the provider re-sends it once.
-    A non-streamed request may still be generating and is never replayed.
+    Only the managed bridge can recover a non-streamed request by identity.
     """
 
     def __init__(self, message: str, *, streamed: bool = False, **kwargs):
@@ -1073,7 +1086,7 @@ class ProviderClient:
         maximum = integer(limits, "max_output_tokens", 4096, 1, 131072)
         maximum = min(maximum, integer(profile, "max_output_tokens", maximum, 1, 131072))
         timeout = number(settings, "request_timeout_seconds", 120, 0.01, 3600)
-        if kind == "local":
+        if kind == "local" and not _copilot_bridge(profile):
             timeout = min(timeout, number(local, "request_timeout_seconds", 120, 0.01, 3600))
         defaults = {"openai": "https://api.openai.com/v1", "anthropic": "https://api.anthropic.com/v1", "local": DEFAULT_LOCAL_BASE_URL}
         suffix = {"openai": "/responses", "anthropic": "/messages", "local": "/chat/completions"}[kind]
@@ -1111,7 +1124,8 @@ class ProviderClient:
             admission_kind=('copilot' if request_gate is self.copilot_resource_gate else 'local') if kind == 'local' else 'none',
             request_timeout_seconds=timeout,
             queue_timeout_seconds=retry_config.get('queue_timeout_seconds', 120) if kind == 'local' else None,
-            attempt_limit=retries + 1)
+            attempt_limit=1 + (len(COPILOT_RETRY_DELAYS) if request_gate is self.copilot_resource_gate
+                               or _copilot_bridge(profile) else retries))
         exchange = dict(kind=kind, model=model, profile=profile, definitions=definitions, endpoint=endpoint,
                         headers=headers, timeout=timeout, proxy=proxy, request_gate=request_gate,
                         retry_config=retry_config, retries=retries, backoff=backoff)
@@ -1144,9 +1158,8 @@ class ProviderClient:
                         request_gate: ResourceGate, retry_config: dict, retries: int, backoff: float) -> ModelReply:
         # A timed-out streamed request is re-sent once (see ProviderTimeoutError);
         # that replay is a provider-level retry and does not use up `retries`.
-        # The Copilot bridge (and its JSON text mode) is never replayed.
-        replayable = not (_copilot_bridge(profile) or request_gate is self.copilot_resource_gate
-                          or copilot_json_enabled(profile, definitions))
+        bridge = _copilot_bridge(profile) or request_gate is self.copilot_resource_gate
+        replayable = not (bridge or copilot_json_enabled(profile, definitions))
         attempt, replayed = 0, False
         while True:
             try:
@@ -1188,26 +1201,40 @@ class ProviderClient:
                             exc.args = (str(exc) + note,)
                         raise
                 return reply
-            except ProviderTimeoutError as exc:
-                # Only a streamed request is replayed: closing it cancelled the
-                # generation, so nothing is left running. A non-streamed request
-                # may still be generating, and a replay would duplicate the work.
-                if not (exc.streamed and replayable):
-                    raise
-                if replayed:
-                    raise ProviderTimeoutError("Provider request timed out again after one re-send; "
-                                               "no automatic retry", streamed=True) from None
-                replayed = True
-                observation_phase('error', error=exc)
-                observation_phase('retry_wait', retry_after_seconds=0)
             except ProviderError as exc:
-                if not exc.retryable or attempt >= retries:
-                    if exc.retryable and attempt:
-                        # Say that the stop comes after the automatic re-sends, not after one failure.
-                        exc.args = (f"{exc}; re-sent {attempt} time{'s' if attempt > 1 else ''} without success",)
-                    raise
+                if bridge:
+                    if exc.status == 429 and exc.code == 'usage_limit':
+                        raise ProviderError('Copilot の利用上限に達しました。bridge の model_fallbacks に別のモデルを'
+                                            '設定するか、時間をおいてください。', status=429, code=exc.code) from None
+                    if not (isinstance(exc, ProviderTimeoutError)
+                            or (exc.status == 422 and exc.code in COPILOT_PENDING_CODES)):
+                        raise
+                    if attempt >= len(COPILOT_RETRY_DELAYS):
+                        message = f'bridge が送信結果を確認できませんでした。{attempt} 回送り直しましたが回復しませんでした。'
+                        if isinstance(exc, ProviderTimeoutError):
+                            raise ProviderTimeoutError(message, streamed=exc.streamed) from None
+                        raise ProviderError(message, status=exc.status, code=exc.code) from None
+                    delay = COPILOT_RETRY_DELAYS[attempt]
+                elif isinstance(exc, ProviderTimeoutError):
+                    if not (exc.streamed and replayable):
+                        raise
+                    if replayed:
+                        raise ProviderTimeoutError("Provider request timed out again after one re-send; "
+                                                   "no automatic retry", streamed=True) from None
+                    replayed = True
+                    observation_phase('error', error=exc)
+                    observation_phase('retry_wait', retry_after_seconds=0)
+                    continue
+                else:
+                    if not exc.retryable or attempt >= retries:
+                        if exc.retryable and attempt:
+                            exc.args = (f"{exc}; re-sent {attempt} time{'s' if attempt > 1 else ''} without success",)
+                        raise
+                    delay = retry_delay(exc, attempt, backoff)
+                # The admission slot has been released. Cancellation and the
+                # enclosing run deadline interrupt sleep and the next admission.
+                # Reuse the original payload and headers, including conversation ID.
                 observation_phase('error', error=exc)
-                delay = retry_delay(exc, attempt, backoff)
                 observation_phase('retry_wait', retry_after_seconds=delay)
                 await asyncio.sleep(delay)
                 attempt += 1
@@ -1235,11 +1262,21 @@ class ProviderClient:
                 async with response:
                     if response.status != 200:
                         message = f"Provider returned HTTP {response.status}; response body withheld"
+                        bridge_error = headers.get('X-Bridge-Format') == 'own' and response.status in (422, 429)
                         try:
                             async with asyncio.timeout(timeout):
-                                peek = await response.content.read(ERROR_BODY_PEEK_BYTES)
-                            kind = classify_error_body(response.status, peek)
-                            code = error_code(peek)
+                                if bridge_error:
+                                    # A code can arrive in a later chunk. Never
+                                    # authorize a replay from truncated JSON.
+                                    try:
+                                        await response.content.readexactly(ERROR_BODY_PEEK_BYTES + 1)
+                                        peek = b''
+                                    except asyncio.IncompleteReadError as end:
+                                        peek = end.partial
+                                else:
+                                    peek = await response.content.read(ERROR_BODY_PEEK_BYTES)
+                            code = error_code(peek, bridge=bridge_error)
+                            kind = '' if bridge_error else classify_error_body(response.status, peek)
                         except (aiohttp.ClientError, asyncio.TimeoutError, UnicodeError):
                             kind = code = ""
                         if kind == "quota" or fatal_kind(None, code) == "quota":
@@ -1250,16 +1287,16 @@ class ProviderClient:
                             raise ProviderContextOverflowError(message + "; the request exceeds the model context",
                                                                status=response.status)
                         hint = _STATUS_HINTS.get(response.status)
+                        retryable = response.status in RETRYABLE_STATUSES and not (bridge_error and code == 'usage_limit')
                         raise ProviderError(message + (f"; {hint}" if hint else ""),
-                                            status=response.status, retryable=response.status in RETRYABLE_STATUSES,
+                                            status=response.status, retryable=retryable,
                                             retry_after=retry_after_seconds(response.headers), code=code,
                                             fatal=fatal_kind(response.status, code))
                     async with contextlib.aclosing(_timed_parts(response.content, first_deadline, timeout)) as parts:
                         if wire is not None and response.content_type == "text/event-stream":
                             return await _read_event_stream(parts, wire)
                         # Servers (and fixtures) that ignore "stream" answer with JSON.
-                        # Generation may be finished or still running server-side,
-                        # so a timeout here is never replayed.
+                        # Ordinary non-streamed responses cannot be replayed.
                         streamed = False
                         parsed = strict_json(b"".join([part async for part in parts]))
                     if not isinstance(parsed, dict):

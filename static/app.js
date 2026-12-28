@@ -12,6 +12,7 @@ const FIELD_GROUPS = {
     ['base_url','Bridge の API ベース URL','url','http://127.0.0.1:8800/v1'],
     ['model','Bridge のモデル名','text','copilot'],
     ['startup_timeout_seconds','Bridge 起動の待機上限（秒）','number',5,'1','Edge の準備とサインインを待つ時間です。',1200],
+    ['request_timeout_seconds','Copilot の応答待ち上限（秒）','number',5,'any','1回のリクエストごとに適用します。既定は900秒（15分）です。ローカル LLM の待ち時間は別に設定できます。',1800],
     ['max_concurrent_requests','Copilot の同時リクエスト上限','range',1,'1','作業者数とは別です。実際の並行処理は Bridge のウィンドウ数・サーバー容量にも制限されます。',16],
   ],
   orchestration: [
@@ -138,14 +139,14 @@ Object.assign(ui,{networkViews:new Map(),networkGesture:null,networkSuppressClic
 Object.assign(ui,{networkHoverAgent:null,networkFocusAgent:null,networkPreviewHovered:false,networkPreviewDismissTimer:null,networkPreviewReady:false,networkPulses:new Map(),networkPulseSequence:0,networkMotionEnabled:true,networkConnected:false,networkReducedMotion:false});
 const NETWORK_NODE_SIZE=112,NETWORK_NODE_RADIUS=56,NETWORK_MAIL_SEEN_LIMIT=200,NETWORK_PULSE_LIMIT=16,NETWORK_PULSE_MS=1200,NETWORK_PREVIEW_DISMISS_MS=240;
 Object.assign(ui,{effectiveProviders:null,copilotAgentStatus:null,copilotDefaultsPending:false,modelChoicesTouched:false,copilotReconnectOperation:null});
-const COPILOT_AGENT_DEFAULTS={enabled:false,bridge_directory:'',python_executable:'',base_url:'http://127.0.0.1:8800/v1',model:'copilot',startup_timeout_seconds:600,max_concurrent_requests:1};
+const COPILOT_AGENT_DEFAULTS={enabled:false,bridge_directory:'',python_executable:'',base_url:'http://127.0.0.1:8800/v1',model:'copilot',startup_timeout_seconds:600,request_timeout_seconds:900,max_concurrent_requests:1};
 const ORCHESTRATION_DEFAULTS={delegation_level:1,workers_per_pm:2,max_delegation_depth:3};
 const DELEGATION_LABELS=['PM中心','委任優先','委任必須'];
 const APPROVAL_DEFAULTS={mode:'ask',python:true,selenium:true,overwrite:true},MEMO_DEFAULTS={proposals_enabled:true},HISTORY_SEARCH_DEFAULTS={pm_enabled:false};
 const GROUP_DEFAULTS={copilot_agent:COPILOT_AGENT_DEFAULTS,orchestration:ORCHESTRATION_DEFAULTS,work_board:WORK_BOARD_DEFAULTS,approvals:APPROVAL_DEFAULTS,memo:MEMO_DEFAULTS,history_search:HISTORY_SEARCH_DEFAULTS};
 const SETTINGS_CONTAINERS={work_board:'workBoardFields',copilot_agent:'copilotAgentFields',orchestration:'orchestrationFields',approvals:'approvalFields',memo:'memoFields',history_search:'historySearchFields',paths:'pathFields',python:'pythonFields',selenium:'seleniumFields',search:'searchFields',local:'localFields',limits:'budgetFields'};
 Object.assign(ui,{approvalOperation:null,approvalContext:'',approvalChoiceTouched:false,browserFetchTouched:false,pythonTouched:false,browserOperationTouched:false,memoOperation:null,memoLoaded:false,memoBaseline:'',memoProposalOperation:null,memoProposalSignature:'',historySearchOperation:null});
-NUMBER_BOUNDS.copilot_agent={startup_timeout_seconds:[5,1200],max_concurrent_requests:[1,16]};
+NUMBER_BOUNDS.copilot_agent={startup_timeout_seconds:[5,1200],request_timeout_seconds:[5,1800],max_concurrent_requests:[1,16]};
 NUMBER_BOUNDS.orchestration={delegation_level:[0,2],workers_per_pm:[1,16],max_delegation_depth:[1,3]};
 NUMBER_BOUNDS.python={timeout_seconds:[1,600],max_memory_mb:[128,8192],max_output_bytes:[1024,1048576]};
 NUMBER_BOUNDS.selenium={timeout_seconds:[10,300],max_memory_mb:[256,8192],max_output_chars:[1000,100000]};
@@ -504,6 +505,7 @@ function validSavedSettings(response,revision) {
     p.id&&Object.hasOwn(PROFILE_KINDS,p.kind)&&typeof p.enabled==='boolean'&&typeof status[p.id]==='boolean'))return false;
   return Object.entries(FIELD_GROUPS).every(([group,specs])=>['copilot_agent','orchestration','approvals','memo','history_search'].includes(group)&&config[group]===undefined||record(config[group])&&specs.every(([key,,type])=>{
     const value=config[group][key];
+    if(group==='copilot_agent'&&key==='request_timeout_seconds')return !Object.hasOwn(config[group],key)||(Number.isFinite(value)&&value>=5&&value<=1800);
     if(group==='orchestration'&&key==='max_delegation_depth')return !Object.hasOwn(config[group],key)||(Number.isInteger(value)&&value>=1&&value<=3);
     if(type==='paths')return Array.isArray(value)&&value.every(path=>typeof path==='string');
     if(type==='checkbox')return typeof value==='boolean';

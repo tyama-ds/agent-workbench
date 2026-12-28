@@ -60,6 +60,36 @@ def correction_bridge(monkeypatch):
         sys.modules.update(saved)
 
 
+async def test_recheck_recovers_the_late_reply_without_another_ui_post(monkeypatch, correction_bridge):
+    from bridge.pool import BridgeError
+    from test_copilot_json_protocol import profile, TOOLS, final
+
+    bridge, worker_type, base = correction_bridge
+    if not hasattr(bridge.cfg, 'pending_hold_sec'):
+        pytest.skip('Needs copilot-bridge 0.1.10 or later')
+    bridge.cfg.stall_retries = 0
+    monkeypatch.setattr('workbench.providers.COPILOT_RETRY_DELAYS', (0, 0, 0))
+
+    def stalled(text, worker):
+        if worker.turns == 1:
+            return 'OK'  # The initial warmup only.
+        error = BridgeError('synthetic delayed answer', code='submission_uncertain')
+        error.submitted = True
+        raise error
+
+    monkeypatch.setattr(worker_type, 'responder', staticmethod(stalled))
+    monkeypatch.setattr(worker_type, 'recover_reply', lambda worker: json.dumps(final('late answer')))
+    result = await ProviderClient().complete(
+        profile(base), [{'role': 'user', 'content': 'question-7831'}], TOOLS,
+        'Test policy', conversation_id='test/worker-7831')
+    assert result.text == 'late answer'
+    worker, = bridge.pool.workers
+    session, = bridge.store.all()
+    assert session.pending is None and session.key == 'test/worker-7831'
+    assert worker.chats == 1 and len(worker.sent_texts) == 2
+    assert sum(t.count('question-7831') for t in worker.sent_texts) == 1
+
+
 async def test_correction_keeps_both_tool_results_in_one_copilot_chat(tmp_path, monkeypatch, correction_bridge):
     bridge, worker_type, base = correction_bridge
     question = 'Read alpha.txt and beta.txt for this task. Reference E2E-7215.'

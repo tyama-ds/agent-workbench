@@ -36,7 +36,8 @@ def effective_profiles(config):
             '_copilot_agent': True,
             '_copilot_max_concurrent_requests': bridge.get('max_concurrent_requests', 1),
             'base_url': bridge['base_url'], 'model': bridge['model'], 'api_key_env': '',
-            'proxy_url': '', 'enabled': True, 'request_timeout_seconds': config['local']['request_timeout_seconds'],
+            'proxy_url': '', 'enabled': True,
+            'request_timeout_seconds': bridge.get('request_timeout_seconds', DEFAULT['copilot_agent']['request_timeout_seconds']),
             'context_window_tokens': 0})
     return profiles
 
@@ -172,6 +173,7 @@ def validate_settings(raw, *, check_paths=True):
         if any(ord(c) < 32 or ord(c) == 127 for c in supplied):
             raise ValueError(f'copilot_agent.{field}: 制御文字は使用できません')
     number(bridge['startup_timeout_seconds'], 'copilot_agent.startup_timeout_seconds', 5, 1200, integer=True)
+    number(bridge['request_timeout_seconds'], 'copilot_agent.request_timeout_seconds', 5, 1800)
     number(bridge.get('max_concurrent_requests', 1), 'copilot_agent.max_concurrent_requests', 1, 16, integer=True)
     for field in ('bridge_directory', 'python_executable'):
         supplied = text(bridge[field], f'copilot_agent.{field}', 4096)
